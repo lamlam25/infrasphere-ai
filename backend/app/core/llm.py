@@ -1,5 +1,5 @@
 """
-Real-world LLM Client: Supports Google Gemini and OpenAI.
+Real-world LLM Client: Supports Google Gemini, Groq, and OpenAI.
 
 Provider failures raise ServiceUnavailableError instead of returning a
 canned response, so a caller can never mistake a fabricated answer for a
@@ -16,6 +16,38 @@ from app.core.exceptions import ServiceUnavailableError
 
 logger = logging.getLogger("infrasphere.llm")
 
+# Providers that speak the OpenAI chat-completions dialect. `groq` and
+# `openai_compatible` both use a configurable base URL.
+OPENAI_COMPATIBLE_PROVIDERS = ("groq", "openai_compatible", "openai")
+
+# Default endpoint per vendor-specific provider.
+PROVIDER_DEFAULT_BASE_URLS = {
+    "groq": "https://api.groq.com/openai/v1",
+    "openai": "https://api.openai.com/v1",
+}
+
+
+def resolve_openai_compatible_base_url(
+    provider: str, base_url: Optional[str] = None
+) -> str:
+    """Return the chat-completions base URL for an OpenAI-compatible provider.
+
+    A vendor-specific provider ("groq", "openai") always uses its own
+    endpoint. Only the generic "openai_compatible" provider honours a custom
+    base URL, because that provider exists precisely to target an arbitrary
+    compatible endpoint. Without this rule a stale base URL left in the
+    environment would silently send a provider's traffic to another vendor.
+    """
+    provider = (provider or "").strip().lower()
+    if provider == "openai_compatible":
+        configured = (base_url or "").rstrip("/")
+        if configured:
+            return configured
+    default = PROVIDER_DEFAULT_BASE_URLS.get(provider)
+    if default:
+        return default
+    return (base_url or "").rstrip("/") or "https://api.openai.com/v1"
+
 
 class LLMClient:
     def __init__(self):
@@ -31,24 +63,32 @@ class LLMClient:
         api_key = self.settings.llm_api_key
         provider = self.settings.llm_provider
 
+        # A provider without a key can never succeed. This check is provider
+        # independent and runs before any branch, so no request is attempted
+        # with an empty credential.
+        if not api_key:
+            raise ServiceUnavailableError(
+                f"LLM provider '{provider}' is selected but LLM_API_KEY is empty. "
+                "Set the API key before calling the provider."
+            )
+
         # 1. Gemini Direct Integration
         #
-        # The condition is fully parenthesised on purpose. The previous form
-        # mixed `and` and `or` without brackets, so `provider == "gemini"`
-        # selected this branch even when no API key was configured — which
-        # produced a confusing provider error instead of a clear
-        # "not configured" message.
+        # The Gemini branch runs when the provider is explicitly "gemini", or
+        # when an OpenAI-compatible provider has been pointed at Google's
+        # OpenAI-compatible endpoint. A named provider such as "groq" always
+        # wins: routing it to Gemini would send traffic to the wrong vendor.
         is_gemini_provider = provider == "gemini"
-        gemini_base_url = "generativelanguage.googleapis.com" in (
-            self.settings.llm_base_url or ""
+        base_url = (self.settings.llm_base_url or "")
+        # Only the generic "openai_compatible" provider inherits a Gemini
+        # base URL. A vendor-specific provider ("groq", "openai") always uses
+        # its own endpoint, so a stale Gemini URL cannot hijack it.
+        gemini_base_url = (
+            provider == "openai_compatible"
+            and "generativelanguage.googleapis.com" in base_url
         )
         if is_gemini_provider or gemini_base_url:
             try:
-                if not api_key:
-                    raise ServiceUnavailableError(
-                        f"LLM provider '{provider}' is selected but LLM_API_KEY is empty. "
-                        "Set the API key before calling the provider."
-                    )
                 model_name = self.settings.llm_model or "gemini-flash-latest"
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
 
@@ -82,10 +122,18 @@ class LLMClient:
                     "Check LLM_API_KEY, LLM_MODEL, and provider availability."
                 ) from e
 
-        # 2. Standard OpenAI Integration
-        if provider == "openai" and api_key.startswith("sk-"):
+        # 2. OpenAI-compatible chat completions.
+        #
+        # This covers OpenAI itself, Groq, and any other compatible endpoint.
+        # The provider is selected by name rather than by sniffing the key
+        # prefix, because Groq keys start with `gsk_` and would be rejected by
+        # an `sk-` check.
+        if provider in OPENAI_COMPATIBLE_PROVIDERS:
             try:
-                url = "https://api.openai.com/v1/chat/completions"
+                base_url = resolve_openai_compatible_base_url(
+                    provider, self.settings.llm_base_url
+                )
+                url = f"{base_url}/chat/completions"
                 messages = []
                 if system_instruction:
                     messages.append({"role": "system", "content": system_instruction})
@@ -96,7 +144,7 @@ class LLMClient:
                     "Content-Type": "application/json",
                 }
                 payload = {
-                    "model": self.settings.llm_model or "gpt-4o-mini",
+                    "model": self.settings.llm_model or "llama-3.3-70b-versatile",
                     "messages": messages,
                     "temperature": temperature,
                     "max_tokens": max_tokens,
@@ -106,11 +154,32 @@ class LLMClient:
                     res = await client.post(url, headers=headers, json=payload)
                     if res.status_code == 200:
                         data = res.json()
-                        return data["choices"][0]["message"]["content"].strip()
+                        choices = data.get("choices") or []
+                        if choices:
+                            content = (
+                                choices[0].get("message", {}).get("content") or ""
+                            ).strip()
+                            if content:
+                                return content
+                        logger.warning(
+                            "OpenAI-compatible API returned no usable content."
+                        )
+                    else:
+                        logger.warning(
+                            f"{provider} API returned status {res.status_code}: "
+                            f"{res.text[:200]}"
+                        )
+                        raise ServiceUnavailableError(
+                            f"{provider} request failed with HTTP "
+                            f"{res.status_code}. Check LLM_API_KEY, LLM_MODEL "
+                            "and the provider quota."
+                        )
+            except ServiceUnavailableError:
+                raise
             except Exception as e:
-                logger.error(f"OpenAI invocation error: {e}")
+                logger.error(f"{provider} invocation error: {e}")
                 raise ServiceUnavailableError(
-                    f"OpenAI request failed: {e}. "
+                    f"{provider} request failed: {e}. "
                     "Check LLM_API_KEY, LLM_MODEL, and provider availability."
                 ) from e
 

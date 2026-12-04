@@ -63,7 +63,9 @@ class Settings(BaseSettings):
     algorithm: str = "HS256"
 
     # LLM
-    llm_provider: Literal["mock", "openai", "openai_compatible", "gemini"] = "mock"
+    llm_provider: Literal[
+        "mock", "openai", "openai_compatible", "gemini", "groq"
+    ] = "mock"
     llm_api_key: str = ""
     llm_base_url: str = ""
     llm_model: str = ""

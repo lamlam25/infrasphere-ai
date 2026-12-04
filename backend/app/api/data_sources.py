@@ -98,6 +98,7 @@ async def get_data_sources_status(db: AsyncSession = Depends(get_db)):
         "gemini",
         "openai",
         "openai_compatible",
+        "groq",
     ) and bool(settings.llm_api_key)
     llm_status = "healthy" if llm_configured else "degraded"
     llm_details = (

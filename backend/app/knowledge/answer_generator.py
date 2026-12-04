@@ -207,11 +207,13 @@ class RAGAnswerGenerator:
         settings = get_settings()
         api_key = settings.llm_api_key
 
-        if settings.llm_provider in ("gemini", "openai_compatible") and api_key:
+        if settings.llm_provider in (
+            "gemini",
+            "openai_compatible",
+            "openai",
+            "groq",
+        ) and api_key:
             try:
-                import httpx
-                model_name = settings.llm_model or "gemini-flash-latest"
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
                 prompt = (
                     f"You are InfraSphere AI Knowledge Grid expert.\n"
                     f"Answer the question using ONLY the provided operational document excerpts.\n"
@@ -221,10 +223,57 @@ class RAGAnswerGenerator:
                     f"LANGUAGE: {'Bengali' if language == 'bn' else 'English'}\n\n"
                     f"ANSWER:"
                 )
-                payload = {"contents": [{"parts": [{"text": prompt}]}]}
-                res = httpx.post(url, json=payload, timeout=20.0)
+                import httpx
+
+                provider = (settings.llm_provider or "").strip().lower()
+                if provider in ("openai", "openai_compatible", "groq"):
+                    # OpenAI chat-completions dialect. The base URL comes from
+                    # the shared resolver, so a vendor-specific provider
+                    # always reaches its own endpoint.
+                    from app.core.llm import resolve_openai_compatible_base_url
+
+                    base_url = resolve_openai_compatible_base_url(
+                        provider, settings.llm_base_url
+                    )
+                    url = f"{base_url}/chat/completions"
+                    payload = {
+                        "model": settings.llm_model or "llama-3.3-70b-versatile",
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.2,
+                        "max_tokens": 1024,
+                    }
+                    headers = {
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    }
+                    res = httpx.post(
+                        url, json=payload, headers=headers, timeout=30.0
+                    )
+                else:
+                    model_name = settings.llm_model or "gemini-flash-latest"
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+                    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+                    headers = None
+                    res = httpx.post(url, json=payload, timeout=20.0)
+
                 if res.status_code == 200:
                     data = res.json()
+                    if provider in ("openai", "openai_compatible", "groq"):
+                        choices = data.get("choices") or []
+                        if choices:
+                            text = (
+                                choices[0].get("message", {}).get("content") or ""
+                            ).strip()
+                            if text:
+                                return text, None
+                        logger.warning(
+                            "%s returned no usable content for the request.",
+                            provider,
+                        )
+                        return None, (
+                            f"The {provider} API returned a response with no "
+                            "usable content."
+                        )
                     candidates = data.get("candidates", [])
                     if candidates:
                         parts = candidates[0].get("content", {}).get("parts", [])
@@ -239,43 +288,54 @@ class RAGAnswerGenerator:
                         "The Gemini API returned a response with no usable "
                         "content."
                     )
+                provider_label = provider.upper()
                 if res.status_code == 429:
                     reason = (
-                        "The Gemini API quota is exhausted (HTTP 429). The "
+                        f"The {provider_label} API quota is exhausted (HTTP 429). The "
                         "free tier allows a limited number of requests per "
                         "day; the quota resets shortly. Raise the API key's "
                         "billing tier or wait for the reset to get live "
                         "model answers."
                     )
-                    logger.warning("Gemini quota exhausted: %s", res.text[:300])
+                    logger.warning(
+                        "%s quota exhausted: %s", provider_label, res.text[:300]
+                    )
                     return None, reason
                 if res.status_code in (401, 403):
                     reason = (
-                        f"The Gemini API rejected the configured API key "
+                        f"The {provider_label} API rejected the configured API key "
                         f"(HTTP {res.status_code}). Check that LLM_API_KEY is "
-                        "valid and has the Generative Language API enabled."
+                        "valid and the provider is enabled for this account."
                     )
                     logger.warning(
-                        "Gemini rejected the API key: %s", res.text[:300]
+                        "%s rejected the API key: %s",
+                        provider_label,
+                        res.text[:300],
                     )
                     return None, reason
 
                 reason = (
-                    f"The Gemini API request failed with HTTP {res.status_code}."
+                    f"The {provider_label} API request failed with HTTP "
+                    f"{res.status_code}."
                 )
                 logger.warning(
-                    "Gemini request failed with status %s: %s",
+                    "%s request failed with status %s: %s",
+                    provider_label,
                     res.status_code,
                     res.text[:300],
                 )
                 return None, reason
             except Exception as e:
                 logger.warning(
-                    "Live Gemini answer generation error: %s — falling back to "
+                    "Live %s answer generation error: %s — falling back to "
                     "extracted sentences",
+                    (settings.llm_provider or "").upper(),
                     e,
                 )
-                return None, f"The Gemini API could not be reached: {e}"
+                return None, (
+                    f"The {(settings.llm_provider or '').upper()} API could not "
+                    f"be reached: {e}"
+                )
 
         return None, f"No usable '{settings.llm_provider}' provider is configured."
 
