@@ -15,10 +15,17 @@ export interface Incident {
   description: string;
   category: string;
   severity: 'low' | 'medium' | 'high' | 'critical';
-  status: 'reported' | 'investigating' | 'pending_approval' | 'approved' | 'rejected' | 'resolved';
-  latitude: number;
-  longitude: number;
-  district: string;
+  status:
+    | 'received'
+    | 'analyzing'
+    | 'recommendation_ready'
+    | 'pending_approval'
+    | 'approved'
+    | 'rejected'
+    | 'closed';
+  latitude: number | null;
+  longitude: number | null;
+  district: string | null;
   language: string;
   source: string;
   is_synthetic: boolean;
@@ -31,12 +38,27 @@ export interface StationObservation {
   station_id: string;
   station_name: string;
   district: string;
+  latitude: number | null;
+  longitude: number | null;
   level: number;
   unit: string;
   danger_level: number;
   recorded_at: string;
   source: string;
   is_synthetic: boolean;
+}
+
+export interface Document {
+  id: string;
+  title: string;
+  file_path: string;
+  file_type: string;
+  version: number;
+  status: 'pending' | 'indexing' | 'indexed' | 'failed';
+  visibility: 'public' | 'org' | 'restricted';
+  uploaded_by?: string | null;
+  is_synthetic: boolean;
+  created_at: string;
 }
 
 export interface RiskFactor {
@@ -67,7 +89,7 @@ export interface Task {
   title: string;
   description: string;
   priority: 'low' | 'medium' | 'high' | 'critical';
-  status: 'pending' | 'in_progress' | 'completed' | 'blocked' | 'cancelled';
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
   assigned_agent_id?: string | null;
   assigned_team_id?: string | null;
   dependencies: string[];
@@ -77,17 +99,26 @@ export interface Task {
 export interface Team {
   id: string;
   name: string;
-  district: string;
-  zone: string;
-  status: 'available' | 'deployed' | 'off_duty';
+  /**
+   * The API returns the team's operating area as `zone`. The backend Team
+   * model has no separate `district` column, so it is derived from `zone`
+   * here rather than read as a field that does not exist.
+   */
+  district: string | null;
+  zone: string | null;
+  status: 'available' | 'busy' | 'unavailable';
   skills?: Array<{ skill: string; proficiency: number }>;
 }
 
 export interface Agent {
   id: string;
   name: string;
+  /** The backend calls this `agent_type`; `role` is kept as the display alias. */
+  agent_type: string;
   role: string;
-  status: 'idle' | 'busy' | 'offline';
+  description?: string | null;
+  status: 'active' | 'inactive' | 'paused';
+  permissions?: string[];
   capabilities: string[];
 }
 
@@ -100,11 +131,18 @@ export interface Approval {
     incident_id?: string;
     summary?: string;
     priority?: string;
+    risk_score?: number;
+    risk_level?: string;
+    category?: string;
     recommended_actions?: string[];
+    /** The API names this field `evidence`; `evidence_summary` is the alias. */
+    evidence?: string[];
     evidence_summary?: string[];
     risk_factors?: Record<string, number>;
     assigned_teams?: string[];
     caveats?: string[];
+    missing_information?: string[];
+    limitations?: string[];
     status?: string;
     [key: string]: any;
   };
@@ -133,20 +171,65 @@ export interface AgentRun {
   incident_id: string;
   agent_id: string;
   workflow_id: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  status:
+    | 'pending'
+    | 'running'
+    | 'completed'
+    | 'failed'
+    | 'paused'
+    | 'circuit_broken'
+    | 'cancelled';
   started_at?: string | null;
   completed_at?: string | null;
   step_count: number;
   retry_count: number;
+  duration_ms?: number | null;
   error_message?: string | null;
+}
+
+/**
+ * A circuit breaker control for one agent.
+ *
+ * `agent_id` matches the id used in the agent run telemetry (for example
+ * `triage_agent`), so the id shown in the table is the id that can be
+ * tripped and reset.
+ */
+export interface CircuitBreaker {
+  agent_id: string;
+  agent_name: string;
+  state: 'closed' | 'open' | 'tripped' | 'half_open';
+  reason?: string | null;
+  trip_count: number;
+  tripped_at?: string | null;
+  updated_at?: string | null;
+  limits: {
+    max_steps: number;
+    max_retries: number;
+    max_duration_seconds: number;
+    max_repeated_calls: number;
+  };
+}
+
+/** A single traced step within an agent run. */
+export interface AgentSpan {
+  span_id: string;
+  run_id: string;
+  parent_span_id?: string | null;
+  operation: string;
+  agent_id: string;
+  status: string;
+  payload: Record<string, any>;
+  timestamp: string;
+  duration_ms?: number | null;
 }
 
 export interface SecurityEvent {
   id: string;
   threat_type: string;
-  decision: 'allow' | 'block' | 'flag';
-  confidence: number;
-  input_snippet: string;
+  decision: 'allow' | 'block' | 'flag' | 'quarantine';
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  confidence: number | null;
+  input_snippet?: string | null;
   reasons: string[];
   created_at: string;
 }

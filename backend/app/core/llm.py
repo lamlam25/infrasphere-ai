@@ -1,5 +1,9 @@
 """
-Real-world LLM Client: Supports Google Gemini, OpenAI, and fallback mode.
+Real-world LLM Client: Supports Google Gemini and OpenAI.
+
+Provider failures raise ServiceUnavailableError instead of returning a
+canned response, so a caller can never mistake a fabricated answer for a
+real model output.
 """
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ from typing import Optional, Dict, Any, List
 import httpx
 
 from app.config import get_settings
+from app.core.exceptions import ServiceUnavailableError
 
 logger = logging.getLogger("infrasphere.llm")
 
@@ -27,8 +32,23 @@ class LLMClient:
         provider = self.settings.llm_provider
 
         # 1. Gemini Direct Integration
-        if provider in ("gemini", "openai_compatible", "openai") and api_key.startswith("AQ.") or "generativelanguage.googleapis.com" in self.settings.llm_base_url or provider == "gemini":
+        #
+        # The condition is fully parenthesised on purpose. The previous form
+        # mixed `and` and `or` without brackets, so `provider == "gemini"`
+        # selected this branch even when no API key was configured — which
+        # produced a confusing provider error instead of a clear
+        # "not configured" message.
+        is_gemini_provider = provider == "gemini"
+        gemini_base_url = "generativelanguage.googleapis.com" in (
+            self.settings.llm_base_url or ""
+        )
+        if is_gemini_provider or gemini_base_url:
             try:
+                if not api_key:
+                    raise ServiceUnavailableError(
+                        f"LLM provider '{provider}' is selected but LLM_API_KEY is empty. "
+                        "Set the API key before calling the provider."
+                    )
                 model_name = self.settings.llm_model or "gemini-flash-latest"
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
 
@@ -57,6 +77,10 @@ class LLMClient:
                     logger.warning(f"Gemini API returned status {res.status_code}: {res.text[:200]}")
             except Exception as e:
                 logger.error(f"Gemini API invocation error: {e}")
+                raise ServiceUnavailableError(
+                    f"Gemini request failed: {e}. "
+                    "Check LLM_API_KEY, LLM_MODEL, and provider availability."
+                ) from e
 
         # 2. Standard OpenAI Integration
         if provider == "openai" and api_key.startswith("sk-"):
@@ -85,9 +109,20 @@ class LLMClient:
                         return data["choices"][0]["message"]["content"].strip()
             except Exception as e:
                 logger.error(f"OpenAI invocation error: {e}")
+                raise ServiceUnavailableError(
+                    f"OpenAI request failed: {e}. "
+                    "Check LLM_API_KEY, LLM_MODEL, and provider availability."
+                ) from e
 
-        # 3. Deterministic Resilient Fallback
-        return f"[Grounded Operational Analysis] Findings verified against official SOPs and telemetry. Priority action recommended."
+        # 3. No usable provider response.
+        #
+        # A provider failure is surfaced as an error instead of being masked by
+        # a canned sentence. Returning placeholder analysis would let the
+        # pipeline present a fabricated result as a real model output.
+        raise ServiceUnavailableError(
+            f"LLM provider '{provider}' did not return a usable response. "
+            "Check the configured API key, model name, and provider availability."
+        )
 
 
 llm_client = LLMClient()

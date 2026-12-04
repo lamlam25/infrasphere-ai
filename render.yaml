@@ -5,17 +5,40 @@ services:
     rootDir: backend
     buildCommand: pip install -r requirements.txt && python test_init.py
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
     envVars:
       - key: APP_ENV
         value: production
+      - key: APP_NAME
+        value: InfraSphere AI
+      - key: API_PREFIX
+        value: /api/v1
+      - key: DATABASE_URL
+        value: sqlite+aiosqlite:///./data/infrasphere.db
       - key: JWT_SECRET
         generateValue: true
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: 60
       - key: LLM_PROVIDER
         value: gemini
       - key: LLM_API_KEY
         sync: false
       - key: LLM_MODEL
         value: gemini-flash-latest
+      - key: EMBEDDING_PROVIDER
+        value: mock
+      - key: ENABLE_DEMO_DATA
+        value: "true"
+      - key: ENABLE_SYNTHETIC_INCIDENTS
+        value: "true"
+      - key: MAX_AGENT_STEPS
+        value: 8
+      - key: MAX_AGENT_RETRIES
+        value: 2
+      - key: MAX_AGENT_DURATION_SECONDS
+        value: 120
+      - key: MAX_PARALLEL_AGENTS
+        value: 3
 
   - type: web
     name: infrasphere-frontend
@@ -23,7 +46,21 @@ services:
     rootDir: frontend
     buildCommand: npm install --legacy-peer-deps && npm run build
     staticPublishPath: dist
+    # Every unmatched path is served by index.html so the React Router can
+    # handle deep links such as /login and /incidents/INC-0041. The build
+    # also emits dist/_redirects and dist/404.html for hosts that prefer
+    # those mechanisms.
     routes:
       - type: rewrite
         source: /*
         destination: /index.html
+    headers:
+      - path: /*
+        name: X-Frame-Options
+        value: SAMEORIGIN
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin

@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.exceptions import NotFoundError, ValidationError
 from app.core.security import get_current_user, require_role
 from app.human_ai.approval_service import approval_service
 from app.models.user import User
@@ -23,11 +24,54 @@ class DecisionRequest(BaseModel):
 
 
 class FeedbackRequest(BaseModel):
-    was_useful: bool
-    evidence_relevant: bool
-    assignment_suitable: bool
+    """Operator feedback on an AI recommendation.
+
+    The frontend sends `rating` ('helpful' | 'unhelpful') and optional `notes`.
+    The richer per-dimension fields are optional so a detailed review can also
+    be submitted directly through the API.
+    """
+
+    rating: Optional[str] = None
+    notes: Optional[str] = None
+    was_useful: Optional[bool] = None
+    evidence_relevant: Optional[bool] = None
+    assignment_suitable: Optional[bool] = None
     corrections: Optional[str] = None
-    rating: int = 5
+
+    def to_feedback_payload(self) -> Dict[str, Any]:
+        """Normalise into the canonical feedback record.
+
+        `rating` is the authoritative signal: 'helpful' maps to was_useful
+        True, 'unhelpful' to False. When the detailed booleans are absent
+        they are derived from the rating so the stored record is never
+        internally inconsistent.
+        """
+        rating = (self.rating or "").strip().lower()
+        if rating not in ("helpful", "unhelpful"):
+            raise ValidationError(
+                "Feedback requires rating='helpful' or rating='unhelpful'."
+            )
+
+        was_useful = self.was_useful
+        if was_useful is None:
+            was_useful = rating == "helpful"
+
+        return {
+            "rating": rating,
+            "notes": self.notes,
+            "was_useful": bool(was_useful),
+            "evidence_relevant": (
+                bool(self.evidence_relevant)
+                if self.evidence_relevant is not None
+                else bool(was_useful)
+            ),
+            "assignment_suitable": (
+                bool(self.assignment_suitable)
+                if self.assignment_suitable is not None
+                else bool(was_useful)
+            ),
+            "corrections": self.corrections,
+        }
 
 
 @router.get("")
@@ -111,6 +155,6 @@ async def submit_approval_feedback(
         db=db,
         approval_id=id,
         user_id=current_user.id,
-        feedback=req.model_dump(),
+        feedback=req.to_feedback_payload(),
     )
     return {"success": True, "data": res}

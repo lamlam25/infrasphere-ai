@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.exceptions import NotFoundError, ValidationError
@@ -20,7 +21,7 @@ from app.models.team import Team, TeamSkill
 from app.models.user import User
 from app.workforce.assignment_engine import AssignmentEngine
 
-router = APIRouter(tags=["workforce"])
+router = APIRouter(prefix="/workforce", tags=["workforce"])
 assignment_engine = AssignmentEngine()
 
 
@@ -37,6 +38,11 @@ class AssignRequest(BaseModel):
     team_id: str
 
 
+class SimulateMatchRequest(BaseModel):
+    skills: List[str] = []
+    district: str = ""
+
+
 @router.get("/agents")
 async def list_agents(
     db: AsyncSession = Depends(get_db),
@@ -50,6 +56,14 @@ async def list_agents(
             "id": a.id,
             "name": a.name,
             "agent_type": a.agent_type.value if hasattr(a.agent_type, "value") else str(a.agent_type),
+            # `role` is the display alias the frontend renders on the agent
+            # card; `agent_type` stays available for code that wants the
+            # canonical field name.
+            "role": (
+                a.agent_type.value
+                if hasattr(a.agent_type, "value")
+                else str(a.agent_type)
+            ).replace("_", " "),
             "description": a.description,
             "status": a.status.value if hasattr(a.status, "value") else str(a.status),
             "permissions": a.permissions_json or [],
@@ -74,6 +88,10 @@ async def list_teams(
         results.append({
             "id": t.id,
             "name": t.name,
+            # The Team model stores the operating area in `zone`. `district`
+            # is exposed as well so the frontend has one field to render
+            # instead of two names for the same place.
+            "district": t.district or t.zone,
             "zone": t.zone,
             "status": t.status.value if hasattr(t.status, "value") else str(t.status),
             "skills": [
@@ -161,3 +179,87 @@ async def assign_task(
     await db.commit()
 
     return {"success": True, "task_id": id, "assigned_team_id": req.team_id, "status": "in_progress"}
+
+
+@router.post("/simulate-match")
+async def simulate_match(
+    req: SimulateMatchRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Rank response teams for a hypothetical incident.
+
+    Uses the same AssignmentEngine that scores real incident dispatch, so the
+    simulator and the live workflow agree on the formula:
+    Score = 0.40*S + 0.25*Z + 0.20*A + 0.15*L
+    """
+    # Eager-load skills so they are not lazy-loaded during async iteration.
+    res_teams = await db.execute(
+        select(Team).options(selectinload(Team.skills))
+    )
+    teams = res_teams.scalars().all()
+
+    # Active (non-terminal) task count per team drives the workload factor.
+    res_tasks = await db.execute(select(Task))
+    active_counts: Dict[str, int] = {}
+    for t in res_tasks.scalars().all():
+        if t.assigned_team_id and t.status in (
+            TaskStatus.pending,
+            TaskStatus.in_progress,
+        ):
+            active_counts[t.assigned_team_id] = (
+                active_counts.get(t.assigned_team_id, 0) + 1
+            )
+
+    team_payloads = []
+    team_by_id: Dict[str, Team] = {}
+    for t in teams:
+        team_by_id[t.id] = t
+        team_payloads.append(
+            {
+                "id": t.id,
+                "name": t.name,
+                "district": t.district,
+                "zone": t.zone,
+                "status": t.status.value if hasattr(t.status, "value") else str(t.status),
+                "skills": [
+                    {"skill": s.skill, "proficiency": s.proficiency}
+                    for s in t.skills
+                ],
+            }
+        )
+
+    ranked = assignment_engine.rank_teams(
+        team_payloads,
+        required_skills=req.skills,
+        incident_district=req.district or None,
+        active_counts=active_counts,
+    )
+
+    results = []
+    for idx, score in enumerate(ranked):
+        team = team_by_id.get(score.team_id)
+        results.append(
+            {
+                "rank": idx + 1,
+                "team_id": score.team_id,
+                "team_name": score.team_name,
+                "district": team.district if team else None,
+                "zone": team.zone if team else None,
+                "status": (
+                    team.status.value if hasattr(team.status, "value") else str(team.status)
+                ) if team else None,
+                "composite_score": score.total_score,
+                "breakdown": {
+                    "skill_match": score.skill_score,
+                    "zone_proximity": score.zone_score,
+                    "availability": score.availability_score,
+                    "workload_factor": score.workload_score,
+                },
+                "matched_skills": score.matched_skills,
+                "missing_skills": score.missing_skills,
+                "explanation": score.explanation,
+            }
+        )
+
+    return results

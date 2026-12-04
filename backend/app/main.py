@@ -22,6 +22,7 @@ from app.api.incidents import router as incidents_router
 from app.api.knowledge import router as knowledge_router
 from app.api.metrics import router as metrics_router
 from app.api.secureai import router as secureai_router
+from app.api.secureai import secureai_router as secureai_frontend_router
 from app.api.users import router as users_router
 from app.api.workforce import router as workforce_router
 from app.config import settings
@@ -130,6 +131,7 @@ app.include_router(users_router, prefix=prefix)
 app.include_router(incidents_router, prefix=prefix)
 app.include_router(assets_router, prefix=prefix)
 app.include_router(secureai_router, prefix=prefix)
+app.include_router(secureai_frontend_router, prefix=prefix)
 app.include_router(knowledge_router, prefix=prefix)
 app.include_router(workforce_router, prefix=prefix)
 app.include_router(agentops_router, prefix=prefix)

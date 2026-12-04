@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import textwrap
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +70,24 @@ class RAGAnswerGenerator:
                 "sources": [],
                 "limitations": ["No relevant documents found in the knowledge base."],
                 "generation_mode": "abstention",
+                "provider_failure_reason": None,
             }
 
+        failure_reason: Optional[str] = None
         try:
             if self.llm_provider != "mock":
-                answer = self._llm_answer(question, usable_chunks, language)
-                generation_mode = self.llm_provider
+                # _llm_answer returns None when the provider could not be
+                # reached. The mode has to reflect what was actually used,
+                # otherwise the UI would label mock prose as a live model
+                # answer.
+                answer, failure_reason = self._llm_answer(
+                    question, usable_chunks, language
+                )
+                if answer is None:
+                    generation_mode = f"mock {_MOCK_MODE_LABEL}"
+                    answer = self._mock_answer(question, usable_chunks)
+                else:
+                    generation_mode = self.llm_provider
             else:
                 answer = self._mock_answer(question, usable_chunks)
                 generation_mode = f"mock {_MOCK_MODE_LABEL}"
@@ -114,6 +126,8 @@ class RAGAnswerGenerator:
             "sources": sources,
             "limitations": limitations,
             "generation_mode": generation_mode,
+            # Explains why a live provider was not used, when that happened.
+            "provider_failure_reason": failure_reason,
         }
 
     # ------------------------------------------------------------------
@@ -178,7 +192,16 @@ class RAGAnswerGenerator:
     # LLM answer (stub — replace with real provider)
     # ------------------------------------------------------------------
 
-    def _llm_answer(self, question: str, chunks: List[Dict[str, Any]], language: str) -> str:
+    def _llm_answer(
+        self, question: str, chunks: List[Dict[str, Any]], language: str
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Generate an answer with the live LLM.
+
+        Returns a ``(answer, failure_reason)`` pair. The answer is None when
+        the provider is unreachable or returns no usable content; the reason
+        explains why, so the caller can fall back to the mock answer and tell
+        the operator exactly what went wrong instead of silently degrading.
+        """
         context = self._build_context(chunks)
         from app.config import get_settings
         settings = get_settings()
@@ -206,11 +229,55 @@ class RAGAnswerGenerator:
                     if candidates:
                         parts = candidates[0].get("content", {}).get("parts", [])
                         if parts:
-                            return parts[0].get("text", "").strip()
-            except Exception as e:
-                logger.warning(f"Live Gemini answer generation error: {e}, falling back to extracted sentences")
+                            text = parts[0].get("text", "").strip()
+                            if text:
+                                return text, None
+                    logger.warning(
+                        "Gemini returned no usable content for the request."
+                    )
+                    return None, (
+                        "The Gemini API returned a response with no usable "
+                        "content."
+                    )
+                if res.status_code == 429:
+                    reason = (
+                        "The Gemini API quota is exhausted (HTTP 429). The "
+                        "free tier allows a limited number of requests per "
+                        "day; the quota resets shortly. Raise the API key's "
+                        "billing tier or wait for the reset to get live "
+                        "model answers."
+                    )
+                    logger.warning("Gemini quota exhausted: %s", res.text[:300])
+                    return None, reason
+                if res.status_code in (401, 403):
+                    reason = (
+                        f"The Gemini API rejected the configured API key "
+                        f"(HTTP {res.status_code}). Check that LLM_API_KEY is "
+                        "valid and has the Generative Language API enabled."
+                    )
+                    logger.warning(
+                        "Gemini rejected the API key: %s", res.text[:300]
+                    )
+                    return None, reason
 
-        return self._mock_answer(question, chunks)
+                reason = (
+                    f"The Gemini API request failed with HTTP {res.status_code}."
+                )
+                logger.warning(
+                    "Gemini request failed with status %s: %s",
+                    res.status_code,
+                    res.text[:300],
+                )
+                return None, reason
+            except Exception as e:
+                logger.warning(
+                    "Live Gemini answer generation error: %s — falling back to "
+                    "extracted sentences",
+                    e,
+                )
+                return None, f"The Gemini API could not be reached: {e}"
+
+        return None, f"No usable '{settings.llm_provider}' provider is configured."
 
     # ------------------------------------------------------------------
     # Sources builder

@@ -67,6 +67,16 @@ export const HumanAIPage: React.FC = () => {
     }
   };
 
+  // The cited evidence comes from the recommendation payload stored on the
+  // approval record. Nothing is authored in the component. The API returns
+  // the list under `evidence`; `evidence_summary` is accepted as an alias so
+  // an older payload shape still renders.
+  const evidence: string[] = Array.isArray(selectedApproval?.recommendation?.evidence)
+    ? selectedApproval.recommendation.evidence
+    : Array.isArray(selectedApproval?.recommendation?.evidence_summary)
+      ? selectedApproval.recommendation.evidence_summary
+      : [];
+
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
       {/* Pillar Header */}
@@ -164,7 +174,7 @@ export const HumanAIPage: React.FC = () => {
                 </div>
                 <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs text-slate-200 leading-relaxed">
                   {selectedApproval.recommendation?.summary ||
-                    'Prioritize immediate ground inspection and flood hazard containment for Sunamganj Sadar Road.'}
+                    'This approval record contains no recommendation summary.'}
                 </div>
               </div>
 
@@ -173,14 +183,22 @@ export const HumanAIPage: React.FC = () => {
                 <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
                   Document Grounding &amp; Citations:
                 </div>
-                <div className="space-y-1.5 text-xs text-slate-300">
-                  <div className="p-2 bg-slate-950 rounded-lg border border-slate-800/80 font-mono text-[11px] text-emerald-300">
-                    [DOC-FLD-01 p.1] Road submerged &gt; 0.5m mandates immediate vehicular closure.
+                {evidence.length > 0 ? (
+                  <div className="space-y-1.5 text-xs text-slate-300">
+                    {evidence.map((e: string, i: number) => (
+                      <div
+                        key={i}
+                        className="p-2 bg-slate-950 rounded-lg border border-slate-800/80 font-mono text-[11px] text-emerald-300"
+                      >
+                        {e}
+                      </div>
+                    ))}
                   </div>
-                  <div className="p-2 bg-slate-950 rounded-lg border border-slate-800/80 font-mono text-[11px] text-emerald-300">
-                    [DOC-MNT-01 p.1] Embankment structural checks required within 2 hours of river gauge warning.
+                ) : (
+                  <div className="text-xs text-slate-500">
+                    This recommendation carries no document citations.
                   </div>
-                </div>
+                )}
               </div>
 
               {/* Decision Outcome Alert */}

@@ -24,7 +24,8 @@ export const IncidentDetailPage: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [workflowResult, setWorkflowResult] = useState<any>(null);
-  const [activeStep, setActiveStep] = useState<number>(0);
+  const [risk, setRisk] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (id) {
@@ -36,39 +37,108 @@ export const IncidentDetailPage: React.FC = () => {
     try {
       const data = await incidentsApi.get(incId);
       setIncident(data);
-    } catch (err) {
-      console.error(err);
+      setError(null);
+    } catch (err: any) {
+      setError(
+        err?.response?.data?.detail ||
+        err?.message ||
+        'Failed to load incident from the backend.'
+      );
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  /**
+   * Load the persisted risk assessment. The endpoint computes the score on
+   * the fly when no assessment row exists yet, so the value is always real.
+   */
+  const loadRisk = async (incId: string) => {
+    try {
+      const res = await incidentsApi.getRisk(incId);
+      setRisk(res);
+    } catch (err) {
+      // A missing risk assessment is not fatal — the incident is still usable.
+      setRisk(null);
     }
   };
 
   const handleRunInvestigation = async () => {
     if (!id) return;
     setIsAnalyzing(true);
-    setActiveStep(1); // Triage
+    setError(null);
 
     try {
-      // Simulate visual progress of the 5-agent state machine
-      setTimeout(() => setActiveStep(2), 500); // Knowledge
-      setTimeout(() => setActiveStep(3), 1100); // Risk
-      setTimeout(() => setActiveStep(4), 1800); // Workforce
-      setTimeout(() => setActiveStep(5), 2400); // Response
-
+      // The backend runs the 5-agent pipeline and returns the completed
+      // workflow state. Progress is not faked with timers — the pipeline
+      // result itself drives the stepper.
       const res = await incidentsApi.analyze(id);
       setWorkflowResult(res);
       await loadIncident(id);
-    } catch (err) {
-      console.error('Multi-agent analysis failed', err);
+      await loadRisk(id);
+    } catch (err: any) {
+      setError(
+        err?.response?.data?.detail ||
+        err?.message ||
+        'Multi-agent analysis failed.'
+      );
     } finally {
       setIsAnalyzing(false);
     }
   };
 
-  if (isLoading || !incident) {
+  /**
+   * The recommendation, actions and citations all come from the Response
+   * Agent's output inside the workflow result. Nothing here is authored in
+   * the component — if the workflow produced nothing, the UI says so.
+   */
+  const responseResult =
+    workflowResult?.agent_results?.response ||
+    workflowResult?.agent_results?.response_agent ||
+    null;
+
+  const recommendationSummary: string =
+    responseResult?.summary ||
+    (workflowResult
+      ? 'The workflow completed without producing a textual recommendation.'
+      : 'Run the multi-agent investigation to generate an operational recommendation.');
+
+  const recommendedActions: string[] = Array.isArray(
+    responseResult?.recommended_actions
+  )
+    ? responseResult.recommended_actions.map((a: any) =>
+        typeof a === 'string' ? a : a?.description || a?.title || String(a)
+      )
+    : [];
+
+  const citations: string[] = Array.isArray(responseResult?.evidence)
+    ? responseResult.evidence
+        .filter((e: any) => typeof e === 'string' && e.startsWith('Document ['))
+        .map((e: string) => {
+          const match = e.match(/^(Document \[[^\]]+\]: .*)$/);
+          return match ? match[1] : e;
+        })
+    : [];
+
+  if (isLoading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <div className="w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
+      </div>
+    );
+  }
+
+  if (!incident) {
+    return (
+      <div className="p-6 rounded-xl bg-red-950/30 border border-red-500/40 text-red-200 text-xs">
+        <div className="font-semibold text-red-300 mb-1">Incident not found</div>
+        <div>{error || `No incident record exists for "${id}".`}</div>
+        <Link
+          to="/incidents"
+          className="inline-block mt-3 text-emerald-400 underline font-semibold"
+        >
+          Back to incident list
+        </Link>
       </div>
     );
   }
@@ -159,8 +229,8 @@ export const IncidentDetailPage: React.FC = () => {
             { step: 5, name: 'Response Agent', desc: 'Synthesis & Approval', icon: Activity },
           ].map((item) => {
             const Icon = item.icon;
-            const isDone = workflowResult || activeStep > item.step;
-            const isCurrent = isAnalyzing && activeStep === item.step;
+            const isDone = Boolean(workflowResult);
+            const isCurrent = isAnalyzing;
             return (
               <div
                 key={item.step}
@@ -196,12 +266,34 @@ export const IncidentDetailPage: React.FC = () => {
                   Risk Prioritization Score
                 </div>
                 <div className="flex items-baseline space-x-2">
-                  <div className="text-4xl font-extrabold text-red-400 font-mono">87.4</div>
-                  <div className="text-sm font-semibold text-slate-500">/ 100</div>
+                  {risk ? (
+                    <>
+                      <div
+                        className={`text-4xl font-extrabold font-mono ${
+                          risk.risk_score >= 75
+                            ? 'text-red-400'
+                            : risk.risk_score >= 50
+                            ? 'text-orange-400'
+                            : risk.risk_score >= 25
+                            ? 'text-amber-400'
+                            : 'text-emerald-400'
+                        }`}
+                      >
+                        {risk.risk_score}
+                      </div>
+                      <div className="text-sm font-semibold text-slate-500">/ 100</div>
+                    </>
+                  ) : (
+                    <div className="text-xs text-slate-500 py-4">
+                      No risk assessment computed for this incident yet.
+                    </div>
+                  )}
                 </div>
-                <span className="inline-block mt-2 px-2.5 py-0.5 rounded-full text-xs font-bold uppercase bg-red-500/20 text-red-400 border border-red-500/30">
-                  Critical Hazard Level
-                </span>
+                {risk && (
+                  <span className="inline-block mt-2 px-2.5 py-0.5 rounded-full text-xs font-bold uppercase bg-slate-800 text-slate-200 border border-slate-700">
+                    {risk.risk_level} Hazard Level
+                  </span>
+                )}
               </div>
 
               <div className="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400">
@@ -218,55 +310,69 @@ export const IncidentDetailPage: React.FC = () => {
               <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">
                 Assessed Indicators & Telemetry
               </div>
-              <div className="space-y-2.5 text-xs">
-                <div>
-                  <div className="flex justify-between text-slate-300 mb-1">
-                    <span>Suramganj FFWC River Water Level (STN-SUN-01: 7.35m vs DL 6.50m)</span>
-                    <strong className="text-red-400">0.925</strong>
-                  </div>
-                  <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-                    <div className="h-full bg-red-500 rounded-full" style={{ width: '92.5%' }}></div>
-                  </div>
+              {risk && risk.factors && Object.keys(risk.factors).length > 0 ? (
+                <div className="space-y-2.5 text-xs">
+                  {Object.entries(risk.factors).map(([name, value]) => {
+                    const pct = Math.round(Number(value) * 100);
+                    const barColor =
+                      pct >= 75
+                        ? 'bg-red-500'
+                        : pct >= 50
+                        ? 'bg-orange-500'
+                        : pct >= 25
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500';
+                    const textColor =
+                      pct >= 75
+                        ? 'text-red-400'
+                        : pct >= 50
+                        ? 'text-orange-400'
+                        : pct >= 25
+                        ? 'text-amber-400'
+                        : 'text-emerald-400';
+                    return (
+                      <div key={name}>
+                        <div className="flex justify-between text-slate-300 mb-1">
+                          <span className="capitalize">
+                            {name.replace(/_/g, ' ')}
+                          </span>
+                          <strong className={textColor}>
+                            {Number(value).toFixed(3)}
+                          </strong>
+                        </div>
+                        <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full ${barColor} rounded-full`}
+                            style={{ width: `${Math.min(100, pct)}%` }}
+                          ></div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-
-                <div>
-                  <div className="flex justify-between text-slate-300 mb-1">
-                    <span>Monsoon Flash Flood Historical Frequency in Sunamganj Basin</span>
-                    <strong className="text-orange-400">1.000</strong>
-                  </div>
-                  <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-                    <div className="h-full bg-orange-500 rounded-full" style={{ width: '100%' }}></div>
-                  </div>
+              ) : (
+                <div className="text-xs text-slate-500">
+                  No indicator breakdown available.
                 </div>
-
-                <div>
-                  <div className="flex justify-between text-slate-300 mb-1">
-                    <span>Forecast 24h Trend (Rising Upstream Catchment in Meghalaya)</span>
-                    <strong className="text-amber-400">0.850</strong>
-                  </div>
-                  <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-                    <div className="h-full bg-amber-500 rounded-full" style={{ width: '85%' }}></div>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-slate-300 mb-1">
-                    <span>Vulnerable Asset Exposure (Bridges & Culverts within 5km radius)</span>
-                    <strong className="text-yellow-400">0.800</strong>
-                  </div>
-                  <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-                    <div className="h-full bg-yellow-500 rounded-full" style={{ width: '80%' }}></div>
-                  </div>
-                </div>
-              </div>
+              )}
 
               {/* Model Transparency & Limitations Alert */}
-              <div className="mt-4 p-2.5 bg-slate-950 rounded-lg border border-slate-800 text-[11px] text-slate-400 flex items-start space-x-2">
-                <Info className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <div>
-                  <strong className="text-slate-200">Model Limitation Disclosure:</strong> Prototype risk prioritization model, not a certified flood bulletin. Missing live indicator: <code className="text-emerald-400">live_rainfall</code> (weights renormalized automatically).
-                </div>
-              </div>
+              {risk &&
+                (risk.limitations?.length > 0 ||
+                  risk.missing_indicators?.length > 0) && (
+                  <div className="mt-4 p-2.5 bg-slate-950 rounded-lg border border-slate-800 text-[11px] text-slate-400 flex items-start space-x-2">
+                    <Info className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="text-slate-200">
+                        Model Limitation Disclosure:
+                      </strong>{' '}
+                      {risk.limitations?.join(' ') ||
+                        `Missing live indicator: ${risk.missing_indicators?.join(
+                          ', '
+                        )} (weights renormalized automatically).`}
+                    </div>
+                  </div>
+                )}
             </div>
           </div>
 
@@ -278,7 +384,7 @@ export const IncidentDetailPage: React.FC = () => {
                   Recommended Operational Response
                 </div>
                 <h4 className="text-base font-bold text-white mt-1">
-                  Prioritize Immediate Ground Inspection & Road Embankment Containment
+                  {recommendationSummary}
                 </h4>
               </div>
               <Link
@@ -292,33 +398,45 @@ export const IncidentDetailPage: React.FC = () => {
 
             <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div>
-                <div className="font-semibold text-slate-200 mb-2">Recommended Actions:</div>
-                <ul className="space-y-1.5 text-slate-300">
-                  <li className="flex items-start space-x-2">
-                    <span className="text-emerald-400">•</span>
-                    <span>Deploy rapid assessment unit to survey water logging depth along Sunamganj Sadar Road.</span>
-                  </li>
-                  <li className="flex items-start space-x-2">
-                    <span className="text-emerald-400">•</span>
-                    <span>Issue temporary advisory warning local transport to divert around culvert choke points.</span>
-                  </li>
-                  <li className="flex items-start space-x-2">
-                    <span className="text-emerald-400">•</span>
-                    <span>Position mobile dewatering pump near hospital access road embankment.</span>
-                  </li>
-                </ul>
+                <div className="font-semibold text-slate-200 mb-2">
+                  Recommended Actions:
+                </div>
+                {recommendedActions.length > 0 ? (
+                  <ul className="space-y-1.5 text-slate-300">
+                    {recommendedActions.map((action: string, i: number) => (
+                      <li key={i} className="flex items-start space-x-2">
+                        <span className="text-emerald-400">•</span>
+                        <span>{action}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="text-slate-500">
+                    No recommended actions were produced by the workflow.
+                  </div>
+                )}
               </div>
 
               <div>
-                <div className="font-semibold text-slate-200 mb-2">Grounded Citations & Evidence:</div>
-                <div className="space-y-1.5 text-slate-400 font-mono text-[11px]">
-                  <div className="p-2 bg-slate-950 rounded border border-slate-800">
-                    <strong className="text-emerald-400">[DOC-FLD-01 p.1]</strong> Bangladesh Flood Response Infrastructure Guidelines: Road submerged &gt; 0.5m mandates immediate vehicular closure.
-                  </div>
-                  <div className="p-2 bg-slate-950 rounded border border-slate-800">
-                    <strong className="text-emerald-400">[DOC-MNT-01 p.1]</strong> Road &amp; Bridge Maintenance SOP: Embankment structural checks required within 2 hours of river gauge warning.
-                  </div>
+                <div className="font-semibold text-slate-200 mb-2">
+                  Grounded Citations &amp; Evidence:
                 </div>
+                {citations.length > 0 ? (
+                  <div className="space-y-1.5 text-slate-400 font-mono text-[11px]">
+                    {citations.map((c: string, i: number) => (
+                      <div
+                        key={i}
+                        className="p-2 bg-slate-950 rounded border border-slate-800"
+                      >
+                        {c}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-slate-500">
+                    The workflow returned no document citations.
+                  </div>
+                )}
               </div>
             </div>
           </div>

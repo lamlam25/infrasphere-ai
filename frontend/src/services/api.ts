@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { AgentRun, AgentSpan, CircuitBreaker } from '../types';
 
 const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 const apiBase = import.meta.env.VITE_API_BASE_URL || (isLocalhost ? '' : 'https://infrasphere-backend.onrender.com');
@@ -55,6 +56,10 @@ export const incidentsApi = {
   },
   analyze: async (id: string) => {
     const res = await api.post(`/incidents/${id}/analyze`);
+    return res.data;
+  },
+  getRisk: async (id: string) => {
+    const res = await api.get(`/incidents/${id}/risk`);
     return res.data;
   },
 };
@@ -115,23 +120,23 @@ export const workforceApi = {
 export const agentOpsApi = {
   listRuns: async (params?: { incident_id?: string; agent_id?: string }) => {
     const res = await api.get('/agentops/runs', { params });
-    return res.data;
+    return res.data as AgentRun[];
   },
   listSpans: async (run_id?: string) => {
     const res = await api.get('/agentops/spans', { params: { run_id } });
-    return res.data;
+    return res.data as AgentSpan[];
   },
   listCircuitBreakers: async () => {
     const res = await api.get('/agentops/circuit-breakers');
-    return res.data;
+    return res.data as CircuitBreaker[];
   },
   tripCircuitBreaker: async (agent_id: string, reason?: string) => {
     const res = await api.post(`/agentops/circuit-breakers/${agent_id}/trip`, { reason });
-    return res.data;
+    return res.data as { success: boolean; agent_id: string; state: string };
   },
   resetCircuitBreaker: async (agent_id: string) => {
     const res = await api.post(`/agentops/circuit-breakers/${agent_id}/reset`);
-    return res.data;
+    return res.data as { success: boolean; agent_id: string; state: string };
   },
 };
 

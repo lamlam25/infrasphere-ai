@@ -4,6 +4,7 @@ import {
   Search,
   FileText,
   AlertCircle,
+  AlertTriangle,
   Network,
   CheckCircle,
   ExternalLink,
@@ -73,13 +74,21 @@ export const KnowledgeGridPage: React.FC = () => {
           </div>
           <h1 className="text-xl font-bold text-white tracking-tight">Knowledge Grid &amp; RAG Explorer</h1>
           <p className="text-xs text-slate-400 max-w-2xl mt-1">
-            Semantic vector retrieval over operational guidelines and engineering SOPs, with strict page citations, contradiction detection, and 100% evaluated abstention on unanswerable questions.
+            Semantic vector retrieval over operational guidelines and engineering SOPs, with strict page citations and cross-document contradiction detection.
           </p>
         </div>
 
         <div className="flex items-center space-x-2 text-xs text-slate-400 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
           <Sparkles className="w-4 h-4 text-blue-400" />
-          <span>RAG Evaluation: <strong className="text-blue-400 font-mono">100% Abstention</strong> on out-of-corpus queries</span>
+          <span>
+            Corpus:{' '}
+            <strong className="text-blue-400 font-mono">
+              {documents.length} document{documents.length === 1 ? '' : 's'}
+            </strong>
+            {contradictions.length > 0 && (
+              <> · <strong className="text-amber-400 font-mono">{contradictions.length} contradiction{contradictions.length === 1 ? '' : 's'}</strong> detected</>
+            )}
+          </span>
         </div>
       </div>
 
@@ -138,16 +147,34 @@ export const KnowledgeGridPage: React.FC = () => {
           <div className="mt-5 p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs space-y-3">
             <div className="flex items-center justify-between pb-2 border-b border-slate-800">
               <span className="font-semibold text-slate-200">Synthesized Grounded Answer:</span>
-              <span
-                className={`text-[11px] px-2 py-0.5 rounded font-mono ${
-                  queryResult.abstained
-                    ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                    : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                }`}
-              >
-                {queryResult.abstained ? 'Abstained (Uncertain / Not in Corpus)' : 'Grounded in Documents'}
-              </span>
+              <div className="flex items-center gap-2">
+                {queryResult.is_mock && (
+                  <span className="text-[11px] px-2 py-0.5 rounded font-mono bg-purple-500/10 text-purple-300 border border-purple-500/20">
+                    DEMO MODE — answer extracted from excerpts
+                  </span>
+                )}
+                <span
+                  className={`text-[11px] px-2 py-0.5 rounded font-mono ${
+                    queryResult.abstained
+                      ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                      : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                  }`}
+                >
+                  {queryResult.abstained ? 'Abstained (Uncertain / Not in Corpus)' : 'Grounded in Documents'}
+                </span>
+              </div>
             </div>
+
+            {/* The provider failure reason, when the live model could not be
+                reached. Without this the DEMO MODE badge gives no clue
+                whether the provider is unconfigured, over quota, or
+                unreachable. */}
+            {queryResult.provider_failure_reason && (
+              <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-lg text-[11px] text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                <span>{queryResult.provider_failure_reason}</span>
+              </div>
+            )}
 
             <div className="text-slate-200 leading-relaxed text-xs">
               {queryResult.answer}
@@ -187,11 +214,13 @@ export const KnowledgeGridPage: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <span className="font-mono font-bold text-blue-400">{doc.id}</span>
                   <span className="text-[10px] uppercase font-semibold text-slate-500">
-                    {doc.format} · {doc.chunk_count || 3} chunks
+                    {doc.file_type} · {doc.status}
                   </span>
                 </div>
                 <div className="font-semibold text-slate-200 mt-1">{doc.title}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">Author: {doc.author}</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Version {doc.version} · Visibility: {doc.visibility}
+                </div>
               </div>
             ))}
           </div>
@@ -222,7 +251,7 @@ export const KnowledgeGridPage: React.FC = () => {
               ))
             ) : (
               <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-400 text-center">
-                All 3 guidelines aligned. Contradiction audit engine running continuously.
+                No contradictions detected across the {documents.length} indexed document{documents.length === 1 ? '' : 's'}.
               </div>
             )}
           </div>

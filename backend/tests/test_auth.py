@@ -43,18 +43,22 @@ async def test_invalid_login_fails():
 @pytest.mark.asyncio
 async def test_register_user_success_and_duplicate_conflict():
     transport = ASGITransport(app=app)
+    # The test database is persistent, so a previous run may already have
+    # registered this email. Remove it first to keep the test idempotent.
+    await _delete_user("field_lead@infrasphere.bd")
+
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         # Register new operator
         response = await ac.post(
             "/api/v1/auth/register",
             json={
                 "email": "field_lead@infrasphere.bd",
-                "password": "SecurePassword123!",
+                "password": "FieldOps#2024",
                 "full_name": "Field Commander Rafiq",
                 "role": "field_coordinator",
             },
         )
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         data = response.json()
         assert "access_token" in data
         assert data["user"]["email"] == "field_lead@infrasphere.bd"
@@ -65,9 +69,27 @@ async def test_register_user_success_and_duplicate_conflict():
             "/api/v1/auth/register",
             json={
                 "email": "field_lead@infrasphere.bd",
-                "password": "AnotherPassword!",
+                "password": "FieldOps#2024",
                 "full_name": "Duplicate Rafiq",
                 "role": "field_coordinator",
             },
         )
         assert dup_resp.status_code == 409
+
+    # Clean up so the next run starts from the same state.
+    await _delete_user("field_lead@infrasphere.bd")
+
+
+async def _delete_user(email: str) -> None:
+    """Remove a user by email if it exists."""
+    from sqlalchemy import delete, select
+
+    from app.core.database import AsyncSessionLocal
+    from app.models.user import User
+
+    async with AsyncSessionLocal() as db:
+        res = await db.execute(select(User).where(User.email == email))
+        user = res.scalar_one_or_none()
+        if user is not None:
+            await db.execute(delete(User).where(User.id == user.id))
+            await db.commit()

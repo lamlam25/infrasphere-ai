@@ -12,12 +12,12 @@ import {
   Cpu
 } from 'lucide-react';
 import { agentOpsApi } from '../services/api';
-import { AgentRun } from '../types';
+import { AgentRun, AgentSpan, CircuitBreaker } from '../types';
 
 export const AgentOpsPage: React.FC = () => {
   const [runs, setRuns] = useState<AgentRun[]>([]);
-  const [circuitBreakers, setCircuitBreakers] = useState<any[]>([]);
-  const [spans, setSpans] = useState<any[]>([]);
+  const [circuitBreakers, setCircuitBreakers] = useState<CircuitBreaker[]>([]);
+  const [spans, setSpans] = useState<AgentSpan[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -60,6 +60,10 @@ export const AgentOpsPage: React.FC = () => {
     }
   };
 
+  // The thresholds come from the server-side CircuitBreaker config, so the
+  // page always shows the limits that are actually being enforced.
+  const breakerLimits = circuitBreakers[0]?.limits;
+
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
       {/* Pillar Header */}
@@ -77,7 +81,14 @@ export const AgentOpsPage: React.FC = () => {
 
         <div className="flex items-center space-x-3 text-xs bg-slate-950 p-3 rounded-xl border border-slate-800">
           <Cpu className="w-4 h-4 text-amber-400" />
-          <span>Active Circuit Breakers: <strong className="text-emerald-400 font-mono">Enforced (10 max steps)</strong></span>
+          <span>
+            Active Circuit Breakers:{' '}
+            <strong className="text-emerald-400 font-mono">
+              {breakerLimits?.max_steps != null
+                ? `Enforced (${breakerLimits.max_steps} max steps)`
+                : 'Enforced'}
+            </strong>
+          </span>
         </div>
       </div>
 
@@ -92,19 +103,17 @@ export const AgentOpsPage: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {[
-            { id: 'triage_agent', name: 'Triage Agent' },
-            { id: 'knowledge_agent', name: 'Knowledge Grid Agent' },
-            { id: 'risk_agent', name: 'Risk Assessment Agent' },
-            { id: 'workforce_agent', name: 'WorkforceOS Agent' },
-            { id: 'response_agent', name: 'Response Agent' },
-            { id: 'supervisor_agent', name: 'Supervisor Agent' },
-          ].map((ag) => {
-            const cb = circuitBreakers.find((c) => c.agent_id === ag.id);
-            const isTripped = cb?.state === 'open' || cb?.state === 'tripped';
+          {circuitBreakers.length === 0 ? (
+            <div className="col-span-full p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-400 text-center">
+              No circuit breaker controls loaded.
+            </div>
+          ) : (
+            circuitBreakers.map((cb) => {
+            const isTripped = cb.state === 'open' || cb.state === 'tripped';
+            const limits = cb.limits;
             return (
               <div
-                key={ag.id}
+                key={cb.agent_id}
                 className={`p-4 rounded-xl border text-xs flex flex-col justify-between transition-all ${
                   isTripped
                     ? 'bg-red-950/20 border-red-500/40 text-red-300'
@@ -113,7 +122,7 @@ export const AgentOpsPage: React.FC = () => {
               >
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className="font-bold text-white">{ag.name}</span>
+                    <span className="font-bold text-white">{cb.agent_name}</span>
                     <span
                       className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
                         isTripped
@@ -125,14 +134,22 @@ export const AgentOpsPage: React.FC = () => {
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 font-mono">
-                    Limit: 10 steps | 60s max | 3 repeat calls
+                    Limit: {limits?.max_steps ?? '—'} steps | {limits?.max_duration_seconds ?? '—'}s max | {limits?.max_repeated_calls ?? '—'} repeat calls
                   </div>
+                  {isTripped && cb.reason && (
+                    <div className="text-[11px] text-red-300 mt-1">{cb.reason}</div>
+                  )}
+                  {isTripped && cb.trip_count > 0 && (
+                    <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                      Tripped {cb.trip_count}×{cb.tripped_at ? ` · ${new Date(cb.tripped_at).toLocaleString()}` : ''}
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-4 pt-3 border-t border-slate-800 flex justify-end space-x-2">
                   {isTripped ? (
                     <button
-                      onClick={() => handleReset(ag.id)}
+                      onClick={() => handleReset(cb.agent_id)}
                       className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-semibold flex items-center space-x-1"
                     >
                       <RotateCcw className="w-3 h-3" />
@@ -140,7 +157,7 @@ export const AgentOpsPage: React.FC = () => {
                     </button>
                   ) : (
                     <button
-                      onClick={() => handleTrip(ag.id)}
+                      onClick={() => handleTrip(cb.agent_id)}
                       className="px-3 py-1 bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 rounded text-xs font-semibold flex items-center space-x-1 transition-colors"
                     >
                       <AlertOctagon className="w-3 h-3" />
@@ -150,7 +167,8 @@ export const AgentOpsPage: React.FC = () => {
                 </div>
               </div>
             );
-          })}
+            })
+          )}
         </div>
       </div>
 

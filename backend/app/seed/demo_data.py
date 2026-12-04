@@ -117,23 +117,26 @@ async def seed_all_data(db: AsyncSession) -> None:
             db.add(ts)
 
     # 4. FFWC River Monitoring Stations
+    # (station_id, name, district, level, danger_level, latitude, longitude)
     stations = [
-        ("STN-SUN-01", "Surma River - Sunamganj Gauge", "Sunamganj", 7.35, 6.50),
-        ("STN-SYL-01", "Surma River - Sylhet Station", "Sylhet", 6.85, 6.20),
-        ("STN-KUS-01", "Kushiyara River - Sheola Station", "Sylhet", 13.40, 13.00),
-        ("STN-MEG-01", "Meghna River - Bhairab Bazar", "Kishoreganj", 5.20, 5.80),
-        ("STN-BRA-01", "Brahmaputra River - Chilmari Gauge", "Kurigram", 23.80, 23.50),
-        ("STN-JAM-01", "Jamuna River - Sirajganj Station", "Sirajganj", 12.90, 13.35),
-        ("STN-TEE-01", "Teesta River - Dalia Barrage", "Nilphamari", 52.10, 52.40),
-        ("STN-CTG-01", "Karnaphuli River - Chittagong Port", "Chattogram", 4.10, 5.00),
-        ("STN-DHK-01", "Buriganga River - Mill Barrack Gauge", "Dhaka", 4.80, 6.00),
-        ("STN-TUR-01", "Turag River - Mirpur Station", "Dhaka", 5.10, 5.94),
+        ("STN-SUN-01", "Surma River - Sunamganj Gauge", "Sunamganj", 7.35, 6.50, 25.0658, 91.3950),
+        ("STN-SYL-01", "Surma River - Sylhet Station", "Sylhet", 6.85, 6.20, 24.8949, 91.8687),
+        ("STN-KUS-01", "Kushiyara River - Sheola Station", "Sylhet", 13.40, 13.00, 24.9667, 92.1500),
+        ("STN-MEG-01", "Meghna River - Bhairab Bazar", "Kishoreganj", 5.20, 5.80, 24.0500, 90.9800),
+        ("STN-BRA-01", "Brahmaputra River - Chilmari Gauge", "Kurigram", 23.80, 23.50, 25.7000, 89.8200),
+        ("STN-JAM-01", "Jamuna River - Sirajganj Station", "Sirajganj", 12.90, 13.35, 24.4530, 89.7080),
+        ("STN-TEE-01", "Teesta River - Dalia Barrage", "Nilphamari", 52.10, 52.40, 26.0300, 88.9300),
+        ("STN-CTG-01", "Karnaphuli River - Chittagong Port", "Chattogram", 4.10, 5.00, 22.3000, 91.8000),
+        ("STN-DHK-01", "Buriganga River - Mill Barrack Gauge", "Dhaka", 4.80, 6.00, 23.5800, 90.3400),
+        ("STN-TUR-01", "Turag River - Mirpur Station", "Dhaka", 5.10, 5.94, 23.8000, 90.3600),
     ]
-    for sid, sname, sdist, level, danger in stations:
+    for sid, sname, sdist, level, danger, lat, lon in stations:
         so = StationObservation(
             station_id=sid,
             station_name=sname,
             district=sdist,
+            latitude=lat,
+            longitude=lon,
             level=level,
             unit="m",
             danger_level=danger,

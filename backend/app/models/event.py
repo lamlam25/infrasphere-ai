@@ -159,13 +159,14 @@ class RiskAssessment(Base):
 
 class StationObservation(Base):
     __tablename__ = "station_observations"
-
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
     station_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     station_name: Mapped[str] = mapped_column(String(128), nullable=False)
     district: Mapped[str] = mapped_column(String(128), nullable=False)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     level: Mapped[float] = mapped_column(Float, nullable=False)
     unit: Mapped[str] = mapped_column(String(16), default="m", nullable=False)
     danger_level: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -176,3 +177,32 @@ class StationObservation(Base):
     )
     source: Mapped[str] = mapped_column(String(64), default="synthetic", nullable=False)
     is_synthetic: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+
+class CircuitBreakerState(Base):
+    """Persisted circuit breaker state, one row per agent.
+
+    Tripping and resetting must survive a process restart, so the state
+    lives in the database rather than in a module-level dictionary.
+    """
+
+    __tablename__ = "circuit_breaker_states"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, unique=True, index=True
+    )
+    state: Mapped[str] = mapped_column(String(16), default="closed", nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    trip_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tripped_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )

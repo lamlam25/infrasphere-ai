@@ -37,7 +37,16 @@ class ConflictError(InfraSphereException):
 
 
 class ValidationError(InfraSphereException):
-    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+    # Starlette renamed this constant to HTTP_422_UNPROCESSABLE_CONTENT.
+    # The newer name is used when available so the deprecation warning does
+    # not fire. The deprecated name is only touched when the new one is
+    # genuinely absent — referencing it eagerly would still raise the
+    # deprecation warning on modern Starlette.
+    status_code = (
+        status.HTTP_422_UNPROCESSABLE_CONTENT
+        if hasattr(status, "HTTP_422_UNPROCESSABLE_CONTENT")
+        else 422
+    )
     detail = "Validation error"
 
 

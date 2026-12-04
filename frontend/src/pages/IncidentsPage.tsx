@@ -58,7 +58,7 @@ export const IncidentsPage: React.FC = () => {
       result = result.filter(
         (i) =>
           i.title.toLowerCase().includes(q) ||
-          i.district.toLowerCase().includes(q) ||
+          (i.district ?? '').toLowerCase().includes(q) ||
           i.id.toLowerCase().includes(q)
       );
     }
@@ -132,12 +132,15 @@ export const IncidentsPage: React.FC = () => {
   };
 
   const statusBadge = (st: string) => {
+    // Mirrors the backend IncidentStatus enum exactly.
     const map: Record<string, string> = {
-      reported: 'bg-slate-800 text-slate-300 border-slate-700',
-      investigating: 'bg-blue-500/10 text-blue-400 border-blue-500/20',
+      received: 'bg-slate-800 text-slate-300 border-slate-700',
+      analyzing: 'bg-blue-500/10 text-blue-400 border-blue-500/20',
+      recommendation_ready: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
       pending_approval: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
       approved: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-      resolved: 'bg-emerald-600 text-white border-transparent',
+      rejected: 'bg-red-500/10 text-red-400 border-red-500/20',
+      closed: 'bg-emerald-600 text-white border-transparent',
     };
     return (
       <span className={`px-2 py-0.5 rounded text-[10px] font-medium border ${map[st] || 'bg-slate-800 text-slate-400'}`}>
@@ -187,9 +190,11 @@ export const IncidentsPage: React.FC = () => {
           >
             <option value="all">All Categories</option>
             <option value="flooding">Flooding</option>
+            <option value="road_damage">Road Damage</option>
             <option value="bridge_damage">Bridge Damage</option>
-            <option value="road_washout">Road Washout</option>
-            <option value="drainage_block">Drainage Block</option>
+            <option value="drainage">Drainage</option>
+            <option value="water_supply">Water Supply</option>
+            <option value="other">Other</option>
           </select>
 
           <select

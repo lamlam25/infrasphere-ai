@@ -32,6 +32,9 @@ class IncidentCreate(BaseModel):
     district: Optional[str] = None
     language: str = "en"
     source: str = "manual"
+    # Callers may mark an incident as synthetic (drill/seed data). It is
+    # accepted rather than silently dropped so the flag is preserved.
+    is_synthetic: bool = False
 
 
 class IncidentUpdate(BaseModel):
@@ -118,7 +121,7 @@ async def create_incident(
         district=payload.district,
         language=payload.language,
         source=payload.source,
-        is_synthetic=False,
+        is_synthetic=payload.is_synthetic,
         created_by=current_user.id,
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),

@@ -23,6 +23,37 @@ class Settings(BaseSettings):
     api_prefix: str = "/api/v1"
     version: str = "1.0.0"
 
+    @field_validator("app_env", mode="before")
+    @classmethod
+    def default_to_production_when_unset(cls, v: str | None) -> str:
+        """Default APP_ENV to production when it is not configured.
+
+        On a managed host the environment variable is the only source of
+        truth, and a missing value previously left the app reporting
+        "development" — which reads as an insecure deployment in the health
+        endpoint. A local developer still gets "development" because their
+        .env sets APP_ENV explicitly.
+        """
+        import os
+
+        is_managed_host = bool(
+            os.environ.get("RENDER") or os.environ.get("DYNO")
+        )
+
+        # On a managed host the real environment variable wins over any .env
+        # file deployed alongside the code. The .env in this repo is a local
+        # development file and must not decide the environment of a
+        # production deployment.
+        if is_managed_host:
+            env_value = os.environ.get("APP_ENV", "").strip().lower()
+            if env_value in ("development", "staging", "production"):
+                return env_value
+            return "production"
+
+        if v is None or not str(v).strip():
+            return "development"
+        return str(v).strip().lower()
+
     # Database
     database_url: str = "sqlite+aiosqlite:///./data/infrasphere.db"
 

@@ -178,29 +178,56 @@ class KnowledgeGraphBuilder:
     # DB rebuild
     # ------------------------------------------------------------------
 
-    def rebuild_from_db(self, db) -> None:
+    async def rebuild_from_db_async(self, db) -> None:
         """
-        Rebuild the in-memory graph from database records on startup.
-        Accepts a SQLAlchemy session or connection.
+        Rebuild the in-memory graph from database records.
+
+        Accepts an AsyncSession. The graph is rebuilt from the live tables so
+        the visualization always reflects what is actually stored.
         """
         self.G.clear()
         try:
-            from sqlalchemy import text as sa_text
+            from sqlalchemy import select
 
-            # Incidents
-            rows = db.execute(sa_text("SELECT id, title, category, severity, status, district FROM incidents")).fetchall()
-            for row in rows:
-                self.add_incident(dict(row._mapping))
+            from app.models.asset import Asset
+            from app.models.document import Document
+            from app.models.incident import Incident
 
-            # Documents
-            rows = db.execute(sa_text("SELECT id, title, file_type, status FROM documents")).fetchall()
-            for row in rows:
-                self.add_document(dict(row._mapping), [])
+            incidents = (await db.execute(select(Incident))).scalars().all()
+            for inc in incidents:
+                self.add_incident(
+                    {
+                        "id": inc.id,
+                        "title": inc.title,
+                        "category": inc.category.value,
+                        "severity": inc.severity.value,
+                        "status": inc.status.value,
+                        "district": inc.district or "",
+                    }
+                )
 
-            # Assets
-            rows = db.execute(sa_text("SELECT id, name, asset_type, district FROM assets")).fetchall()
-            for row in rows:
-                self.add_asset(dict(row._mapping))
+            documents = (await db.execute(select(Document))).scalars().all()
+            for doc in documents:
+                self.add_document(
+                    {
+                        "id": doc.id,
+                        "title": doc.title,
+                        "file_type": doc.file_type,
+                        "status": doc.status.value,
+                    },
+                    [],
+                )
+
+            assets = (await db.execute(select(Asset))).scalars().all()
+            for asset in assets:
+                self.add_asset(
+                    {
+                        "id": asset.id,
+                        "name": asset.name,
+                        "asset_type": asset.asset_type.value,
+                        "district": asset.district or "",
+                    }
+                )
 
             logger.info(
                 "Knowledge graph rebuilt: %d nodes, %d edges",

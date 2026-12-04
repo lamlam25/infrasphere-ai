@@ -5,6 +5,7 @@ Knowledge Graph, and Contradiction Detection.
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
@@ -12,6 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.core.database import get_db
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.security import get_current_user, require_role
@@ -23,19 +25,51 @@ from app.knowledge.retrieval import RetrievalEngine
 from app.models.document import Document, DocumentChunk, DocumentStatus, DocumentVisibility
 from app.models.user import User
 
-router = APIRouter(tags=["knowledge"])
+router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 chunker = TextChunker()
 retrieval_engine = RetrievalEngine()
-answer_generator = RAGAnswerGenerator()
 graph_builder = KnowledgeGraphBuilder()
 contradiction_detector = ContradictionDetector()
 
 
+def _build_answer_generator() -> RAGAnswerGenerator:
+    """Pick the real configured provider, or the labelled mock.
+
+    The generator itself always marks mock output with [MOCK_MODE], and the
+    response exposes `generation_mode` so the UI can label it too.
+    """
+    settings = get_settings()
+    provider = (settings.llm_provider or "").strip().lower()
+    if provider in ("gemini", "openai", "openai_compatible") and settings.llm_api_key:
+        return RAGAnswerGenerator(llm_provider=provider)
+    return RAGAnswerGenerator(llm_provider="mock")
+
+
+answer_generator = _build_answer_generator()
+
+
 class QueryRequest(BaseModel):
-    question: str
+    """Knowledge query request.
+
+    `query` is the field the frontend sends; `question` is retained as an
+    alias so existing API clients keep working. Exactly one of them must be
+    supplied.
+    """
+
+    question: Optional[str] = None
+    query: Optional[str] = None
     incident_id: Optional[str] = None
     language: str = "en"
     top_k: int = 5
+
+    def resolved_question(self) -> str:
+        """Return the effective question text, whichever alias was supplied."""
+        text = (self.query or self.question or "").strip()
+        if not text:
+            raise ValidationError(
+                "A knowledge query requires a non-empty 'query' (or 'question') field."
+            )
+        return text
 
 
 @router.post("/documents/upload")
@@ -182,54 +216,108 @@ async def delete_document(
     return {"success": True, "message": f"Document '{id}' deleted"}
 
 
-@router.post("/knowledge/query")
+@router.post("/query")
 async def query_knowledge_grid(
     req: QueryRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """RAG Question Answering: retrieves evidence chunks and returns citations."""
-    res_chunks = await db.execute(select(DocumentChunk).limit(10))
-    all_chunks = res_chunks.scalars().all()
+    """RAG question answering: retrieve evidence chunks, then answer with citations.
 
-    # Score chunks against question
-    scored_chunks = []
-    q_words = set(req.question.lower().split())
-    for c in all_chunks:
-        overlap = len(set(c.content.lower().split()) & q_words)
-        score = min(1.0, 0.4 + (overlap * 0.15))
-        scored_chunks.append({
-            "chunk_id": c.id,
-            "document_id": c.document_id,
-            "page_number": c.page_number,
-            "content": c.content,
-            "score": score,
-            "metadata": c.metadata_json or {},
-        })
+    Retrieval uses the shared RetrievalEngine (vector search + keyword boost +
+    reranking) when a vector store is configured, and falls back to a scored
+    SQL chunk lookup otherwise. The response exposes both the internal
+    `answer_status` / `sources` fields and the frontend-facing `abstained` /
+    `citations` fields so no client has to guess.
+    """
+    question = req.resolved_question()
 
-    scored_chunks.sort(key=lambda x: x["score"], reverse=True)
-    top_chunks = scored_chunks[:req.top_k]
+    chunks = await _retrieve_chunks(db, question, req.top_k)
 
     answer_res = answer_generator.generate(
-        question=req.question,
-        chunks=top_chunks,
+        question=question,
+        chunks=chunks,
         language=req.language,
     )
 
-    return answer_res
+    sources = answer_res.get("sources", [])
+    citations = [
+        f"[{s.get('document_title') or s.get('document_id') or 'DOC'} p.{s.get('page', 1)}]"
+        for s in sources
+    ]
+
+    return {
+        **answer_res,
+        # Frontend-facing aliases
+        "abstained": answer_res.get("answer_status") == "insufficient_evidence",
+        "citations": citations,
+        "chunks_used": len(chunks),
+        # Lets the UI label mock output instead of presenting it as a model answer.
+        "is_mock": str(answer_res.get("generation_mode", "")).startswith("mock"),
+        # Explains a provider failure (quota exhausted, bad key, network) so
+        # the UI can say why the live model was not used.
+        "provider_failure_reason": answer_res.get("provider_failure_reason"),
+    }
 
 
-@router.get("/knowledge/graph")
+async def _retrieve_chunks(
+    db: AsyncSession, question: str, top_k: int
+) -> List[Dict[str, Any]]:
+    """Retrieve and score the chunks most relevant to *question*.
+
+    Prefers the vector-backed RetrievalEngine; falls back to a scored SQL
+    lookup over DocumentChunk when no vector store is configured. Either way
+    the returned score reflects real overlap with the question text — there
+    is no flat default that would make every chunk look equally relevant.
+    """
+    vector_chunks = retrieval_engine.retrieve(question, top_k=top_k)
+    if vector_chunks:
+        return vector_chunks
+
+    res_chunks = await db.execute(select(DocumentChunk).limit(200))
+    all_chunks = res_chunks.scalars().all()
+
+    query_tokens = {
+        t for t in re.findall(r"\b\w{3,}\b", question.lower())
+    }
+    scored = []
+    for c in all_chunks:
+        content_tokens = set(re.findall(r"\b\w{3,}\b", c.content.lower()))
+        overlap = len(query_tokens & content_tokens)
+        score = overlap / len(query_tokens) if query_tokens else 0.0
+        if score <= 0:
+            continue
+        scored.append(
+            {
+                "chunk_id": c.id,
+                "document_id": c.document_id,
+                "page_number": c.page_number,
+                "content": c.content,
+                "score": round(score, 4),
+                "metadata": c.metadata_json or {},
+            }
+        )
+
+    scored.sort(key=lambda x: -x["score"])
+    return scored[:top_k]
+
+
+@router.get("/graph")
 async def get_knowledge_graph(
     center_id: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Return nodes and edges formatted for React Flow knowledge graph visualization."""
+    """Return nodes and edges formatted for React Flow knowledge graph visualization.
+
+    The graph is rebuilt from the live tables on each request so it always
+    reflects what is actually stored, rather than a snapshot taken at startup.
+    """
+    await graph_builder.rebuild_from_db_async(db)
     return graph_builder.get_graph_data(center_id)
 
 
-@router.get("/knowledge/conflicts")
+@router.get("/conflicts")
 async def get_document_conflicts(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -251,3 +339,48 @@ async def get_document_conflicts(
         "total_conflicts_found": len(conflicts),
         "conflicts": conflicts,
     }
+
+
+@router.get("/contradictions")
+async def get_document_contradictions(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return cross-document contradictions as a flat list for the UI.
+
+    The React Knowledge page renders each contradiction directly from the
+    array, so this route returns the list itself rather than the wrapped
+    object that /knowledge/conflicts returns.
+    """
+    res_chunks = await db.execute(select(DocumentChunk))
+    chunks = [
+        {
+            "chunk_id": c.id,
+            "document_id": c.document_id,
+            "content": c.content,
+            "page_number": c.page_number,
+            "metadata": c.metadata_json or {},
+        }
+        for c in res_chunks.scalars().all()
+    ]
+    conflicts = contradiction_detector.detect(chunks)
+
+    return [
+        {
+            "asset_id": c.get("entity", ""),
+            "entity": c.get("entity", ""),
+            "severity": c.get("severity", "medium"),
+            "explanation": (
+                f"'{c.get('claim_a', '')}' ({c.get('doc_a_title', c.get('doc_a', '?'))}) "
+                f"conflicts with '{c.get('claim_b', '')}' "
+                f"({c.get('doc_b_title', c.get('doc_b', '?'))}) "
+                f"[status {c.get('status_a')} vs {c.get('status_b')}]"
+            ),
+            "source_a": c.get("doc_a_title", c.get("doc_a", "")),
+            "source_b": c.get("doc_b_title", c.get("doc_b", "")),
+            "document_a": c.get("doc_a"),
+            "document_b": c.get("doc_b"),
+            "requires_human_resolution": c.get("requires_human_resolution", True),
+        }
+        for c in conflicts
+    ]

@@ -38,6 +38,19 @@ class InspectResponse(BaseModel):
     is_safe: bool
 
 
+def _to_inspect_response(res) -> InspectResponse:
+    return InspectResponse(
+        threat_type=res.threat_type,
+        risk_level=res.risk_level,
+        confidence=res.confidence,
+        action=res.action,
+        reason=res.reason,
+        matched_patterns=res.matched_patterns,
+        detection_method=res.detection_method,
+        is_safe=(res.action == "allow"),
+    )
+
+
 @router.post("/inspect", response_model=InspectResponse)
 async def inspect_input(
     req: InspectRequest,
@@ -159,3 +172,131 @@ async def get_tool_policies(
         "enforcement_mode": "strict_whitelist",
         "description": "Every agent execution requires explicit tool permission validation prior to call dispatch.",
     }
+
+
+# ---------------------------------------------------------------------------
+# Frontend-facing aliases under /secureai.
+#
+# The React app calls /secureai/* and expects a specific response shape:
+#   decision  -> allow | flag | quarantine | block
+#   reasons   -> list of human-readable trigger strings
+# These routes run the same PromptGuard / ToolPolicyEngine code as /security/*
+# so there is exactly one implementation of the detection logic.
+# ---------------------------------------------------------------------------
+secureai_router = APIRouter(prefix="/secureai", tags=["secureai"])
+
+
+@secureai_router.post("/inspect")
+async def secureai_inspect(
+    req: InspectRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Inspect a prompt and persist the outcome as a security event."""
+    res = prompt_guard.inspect(req.text, req.context)
+
+    severity_map = {
+        "allow": SecurityEventSeverity.low,
+        "flag": SecurityEventSeverity.medium,
+        "quarantine": SecurityEventSeverity.high,
+        "block": SecurityEventSeverity.critical,
+    }
+    action_map = {
+        "allow": SecurityEventAction.allow,
+        "flag": SecurityEventAction.flag,
+        "quarantine": SecurityEventAction.quarantine,
+        "block": SecurityEventAction.block,
+    }
+
+    reasons: List[str] = []
+    if res.matched_patterns:
+        reasons.extend(f"Matched threat pattern: {p}" for p in res.matched_patterns)
+    if res.reason:
+        reasons.append(res.reason)
+
+    event = SecurityEvent(
+        actor_id=current_user.id,
+        threat_type=res.threat_type,
+        severity=severity_map.get(res.action, SecurityEventSeverity.low),
+        action=action_map.get(res.action, SecurityEventAction.allow),
+        input_hash=PromptGuard.input_hash(req.text),
+        metadata_json={
+            "risk_level": res.risk_level,
+            "confidence": res.confidence,
+            "detection_method": res.detection_method,
+            "reasons": reasons,
+        },
+    )
+    db.add(event)
+    await db.commit()
+    await db.refresh(event)
+
+    return {
+        "decision": res.action,
+        "threat_type": res.threat_type,
+        "confidence": res.confidence,
+        "risk_level": res.risk_level,
+        "reasons": reasons,
+        "matched_patterns": res.matched_patterns,
+        "detection_method": res.detection_method,
+        "is_safe": res.action == "allow",
+        "event_id": event.id,
+        "timestamp": event.timestamp.isoformat() if event.timestamp else None,
+    }
+
+
+@secureai_router.get("/events")
+async def secureai_list_events(
+    limit: int = Query(50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List recorded security events using the frontend event shape."""
+    stmt = (
+        select(SecurityEvent)
+        .order_by(SecurityEvent.timestamp.desc())
+        .limit(limit)
+    )
+    events = (await db.execute(stmt)).scalars().all()
+
+    results = []
+    for e in events:
+        meta = e.metadata_json or {}
+        results.append(
+            {
+                "id": e.id,
+                "threat_type": e.threat_type,
+                "decision": e.action.value
+                if hasattr(e.action, "value")
+                else str(e.action),
+                "severity": e.severity.value
+                if hasattr(e.severity, "value")
+                else str(e.severity),
+                "confidence": meta.get("confidence"),
+                "reasons": meta.get("reasons", []),
+                "input_snippet": meta.get("input_snippet"),
+                "input_hash": e.input_hash,
+                "actor_id": e.actor_id,
+                "agent_id": e.agent_id,
+                "created_at": e.timestamp.isoformat() if e.timestamp else None,
+            }
+        )
+    return results
+
+
+@secureai_router.get("/policies")
+async def secureai_list_policies(
+    current_user: User = Depends(get_current_user),
+):
+    """Return the enforced tool whitelist as a flat list for the UI table."""
+    policies = []
+    for agent_id, rules in AGENT_PERMISSIONS.items():
+        policies.append(
+            {
+                "agent_id": agent_id,
+                "authorized_tools": rules.get("allowed", []),
+                "blocked_privileges": rules.get("denied", []),
+                "policy_status": "Enforced",
+            }
+        )
+    return policies

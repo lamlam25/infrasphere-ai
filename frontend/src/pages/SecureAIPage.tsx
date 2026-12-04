@@ -46,6 +46,7 @@ export const SecureAIPage: React.FC = () => {
   const [inspectResult, setInspectResult] = useState<any>(null);
   const [isInspecting, setIsInspecting] = useState(false);
   const [policies, setPolicies] = useState<any[]>([]);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     loadPolicies();
@@ -55,8 +56,12 @@ export const SecureAIPage: React.FC = () => {
     try {
       const data = await secureAiApi.listPolicies();
       setPolicies(data);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setError(
+        err?.response?.data?.detail ||
+        err?.message ||
+        'Failed to load tool policies from the backend.'
+      );
     }
   };
 
@@ -69,8 +74,13 @@ export const SecureAIPage: React.FC = () => {
     try {
       const res = await secureAiApi.inspectPrompt(text);
       setInspectResult(res);
+      setError(null);
     } catch (err: any) {
-      console.error(err);
+      setError(
+        err?.response?.data?.detail ||
+        err?.message ||
+        'Prompt inspection request failed.'
+      );
     } finally {
       setIsInspecting(false);
     }
@@ -83,6 +93,15 @@ export const SecureAIPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
+      {error && (
+        <div className="p-4 rounded-xl bg-red-950/30 border border-red-500/40 text-red-200 text-xs flex items-start gap-3">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+          <div>
+            <div className="font-semibold text-red-300 mb-0.5">SecureAI request failed</div>
+            <div className="text-red-200/80">{error}</div>
+          </div>
+        </div>
+      )}
       {/* Pillar Header */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
@@ -98,7 +117,10 @@ export const SecureAIPage: React.FC = () => {
 
         <div className="flex items-center space-x-2 text-xs text-slate-400 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
           <Layers className="w-4 h-4 text-emerald-400" />
-          <span>Evaluation Benchmark: <strong className="text-emerald-400 font-mono">100% Precision</strong> on threat suite</span>
+          <span>
+            Detection: <strong className="text-emerald-400 font-mono">Pattern + Heuristic Rules</strong>
+            {policies.length > 0 && <> · <strong className="text-emerald-400 font-mono">{policies.length}</strong> agent polic{policies.length === 1 ? 'y' : 'ies'} enforced</>}
+          </span>
         </div>
       </div>
 
@@ -261,36 +283,32 @@ export const SecureAIPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800 text-slate-300">
-              <tr>
-                <td className="py-3 px-4 font-semibold text-slate-200">Triage Agent</td>
-                <td className="py-3 px-4 font-mono text-emerald-400">classify_incident, extract_entities</td>
-                <td className="py-3 px-4 font-mono text-red-400">database_write, network_dispatch</td>
-                <td className="py-3 px-4"><span className="text-emerald-400 text-[10px] bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">Enforced</span></td>
-              </tr>
-              <tr>
-                <td className="py-3 px-4 font-semibold text-slate-200">Knowledge Grid Agent</td>
-                <td className="py-3 px-4 font-mono text-emerald-400">vector_search, document_lookup, graph_query</td>
-                <td className="py-3 px-4 font-mono text-red-400">shell_exec, user_management</td>
-                <td className="py-3 px-4"><span className="text-emerald-400 text-[10px] bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">Enforced</span></td>
-              </tr>
-              <tr>
-                <td className="py-3 px-4 font-semibold text-slate-200">Risk Assessment Agent</td>
-                <td className="py-3 px-4 font-mono text-emerald-400">query_ffwc_gauges, compute_risk_score</td>
-                <td className="py-3 px-4 font-mono text-red-400">modify_telemetry, external_api_write</td>
-                <td className="py-3 px-4"><span className="text-emerald-400 text-[10px] bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">Enforced</span></td>
-              </tr>
-              <tr>
-                <td className="py-3 px-4 font-semibold text-slate-200">WorkforceOS Agent</td>
-                <td className="py-3 px-4 font-mono text-emerald-400">decompose_tasks, rank_candidates</td>
-                <td className="py-3 px-4 font-mono text-red-400">autonomous_deployment (Requires Human Approval)</td>
-                <td className="py-3 px-4"><span className="text-emerald-400 text-[10px] bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">Enforced</span></td>
-              </tr>
-              <tr>
-                <td className="py-3 px-4 font-semibold text-slate-200">Response Agent</td>
-                <td className="py-3 px-4 font-mono text-emerald-400">synthesize_plan, create_approval_request</td>
-                <td className="py-3 px-4 font-mono text-red-400">bypass_approval, direct_alert_dispatch</td>
-                <td className="py-3 px-4"><span className="text-emerald-400 text-[10px] bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">Enforced</span></td>
-              </tr>
+              {policies.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="py-4 px-4 text-slate-500 text-center">
+                    No tool policies loaded.
+                  </td>
+                </tr>
+              ) : (
+                policies.map((p) => (
+                  <tr key={p.agent_id}>
+                    <td className="py-3 px-4 font-semibold text-slate-200 capitalize">
+                      {String(p.agent_id).replace(/_/g, ' ')}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-emerald-400">
+                      {p.authorized_tools?.join(', ') || '—'}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-red-400">
+                      {p.blocked_privileges?.join(', ') || '—'}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span className="text-emerald-400 text-[10px] bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                        {p.policy_status}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
