@@ -408,9 +408,22 @@ async def agentops_list_circuit_breakers(
         _run_id_for_agent(agent.id): agent for agent in agents
     }
 
+    # Every registered agent must be controllable, including one that has not
+    # recorded a run yet (for example the SecureAI Guardian). Build the roster
+    # from the registered agents, then add any run id without a registered
+    # agent so no historical agent is silently dropped.
+    roster: List[str] = []
+    for agent in agents:
+        run_id = _run_id_for_agent(agent.id)
+        if run_id not in roster:
+            roster.append(run_id)
+    for run_agent_id in run_agent_ids:
+        if run_agent_id not in roster:
+            roster.append(run_agent_id)
+
     cfg = circuit_breaker.config
     results = []
-    for run_agent_id in run_agent_ids:
+    for run_agent_id in roster:
         agent = agent_by_run_id.get(run_agent_id)
         state = states.get(run_agent_id)
         results.append(
@@ -464,11 +477,21 @@ async def _resolve_breaker_agent_id(db: AsyncSession, agent_id: str) -> str:
     if mapped in run_agent_ids:
         return mapped
 
-    # No run history yet — fall back to the registered agent id so a fresh
-    # deployment can still be controlled before its first run.
-    res_agent = await db.execute(select(Agent).where(Agent.id == agent_id))
-    if res_agent.scalar_one_or_none() is not None:
-        return agent_id
+    # No run history yet — fall back to the registered agent row. The Agent
+    # table stores the registered id (`security_guardian`) while the breaker
+    # row is keyed on the run-id form (`security_guardian_agent`), so strip the
+    # `_agent` suffix to find the registered row and always return the run-id
+    # form.
+    candidates = [agent_id]
+    if agent_id.endswith("_agent"):
+        candidates.append(agent_id[: -len("_agent")])
+    else:
+        candidates.append(_run_id_for_agent(agent_id))
+
+    for candidate in candidates:
+        res_agent = await db.execute(select(Agent).where(Agent.id == candidate))
+        if res_agent.scalar_one_or_none() is not None:
+            return _run_id_for_agent(candidate)
 
     raise NotFoundError(f"Agent '{agent_id}' not found")
 

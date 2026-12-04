@@ -321,6 +321,25 @@ async def test_workforce_simulate_match_reacts_to_district(client):
     assert d_by_id[team_id]["breakdown"]["zone_proximity"] < 1.0
 
 
+@pytest.mark.asyncio
+async def test_workforce_simulate_match_always_reports_a_district(client):
+    """Every ranked result must carry a non-empty district (falls back to zone)."""
+    token = await _token(client)
+    res = await client.post(
+        "/api/v1/workforce/simulate-match",
+        headers=_auth(token),
+        json={"skills": ["flood_response"], "district": "Sunamganj"},
+    )
+    assert res.status_code == 200, res.text
+    results = res.json()
+    assert results, "no teams ranked"
+
+    for row in results:
+        assert row.get("district"), f"ranked team {row.get('team_id')} has no district"
+        # The district must agree with the team's own zone/district listing.
+        assert row["district"] == row.get("zone") or row.get("zone") is None
+
+
 # ---------------------------------------------------------------------------
 # Stations contract
 # ---------------------------------------------------------------------------
@@ -428,6 +447,33 @@ async def test_circuit_breaker_ids_match_the_agent_id_used_by_runs(client):
         limits = b.get("limits") or {}
         for key in ("max_steps", "max_duration_seconds", "max_repeated_calls"):
             assert key in limits, f"breaker {b['agent_id']} is missing limit {key}"
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_roster_covers_every_registered_agent(client):
+    """Every registered agent must be listed, even one with no recorded run.
+
+    The AgentOps page renders one control card per breaker. An agent that has
+    not recorded a run yet (the SecureAI Guardian) would silently disappear
+    from the panel and could not be tripped or reset.
+    """
+    token = await _token(client)
+    headers = _auth(token)
+
+    agents_res = await client.get("/api/v1/workforce/agents", headers=headers)
+    assert agents_res.status_code == 200, agents_res.text
+    agent_ids = {a["id"] for a in agents_res.json()}
+
+    cb_res = await client.get("/api/v1/agentops/circuit-breakers", headers=headers)
+    assert cb_res.status_code == 200, cb_res.text
+    breaker_ids = {b["agent_id"] for b in cb_res.json()}
+
+    # The breaker id is the run-id form of the registered agent id.
+    expected = {
+        a if a.endswith("_agent") else f"{a}_agent" for a in agent_ids
+    }
+    missing = expected - breaker_ids
+    assert not missing, f"registered agents missing a breaker control: {sorted(missing)}"
 
 
 @pytest.mark.asyncio

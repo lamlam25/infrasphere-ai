@@ -244,7 +244,9 @@ async def simulate_match(
                 "rank": idx + 1,
                 "team_id": score.team_id,
                 "team_name": score.team_name,
-                "district": team.district if team else None,
+                # The Team model stores the operating area in `zone`; fall back to it
+                # so the response carries a district even when the column is empty.
+                "district": (team.district or team.zone) if team else None,
                 "zone": team.zone if team else None,
                 "status": (
                     team.status.value if hasattr(team.status, "value") else str(team.status)
