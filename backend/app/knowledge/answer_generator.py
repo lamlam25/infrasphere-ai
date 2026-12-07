@@ -91,6 +91,14 @@ class RAGAnswerGenerator:
             else:
                 answer = self._mock_answer(question, usable_chunks)
                 generation_mode = f"mock {_MOCK_MODE_LABEL}"
+                # The provider is configured as a mock, so no live model was
+                # attempted. The reason is still reported, because the
+                # operator has to be able to tell that the answer did not
+                # come from a real language model.
+                failure_reason = (
+                    "The knowledge provider is configured in mock mode, so no "
+                    "live language model was called."
+                )
 
             answer_status = (
                 "grounded"

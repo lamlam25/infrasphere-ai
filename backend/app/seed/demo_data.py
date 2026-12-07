@@ -335,4 +335,13 @@ This creates a status conflict with Maintenance Document DOC-MNT-01 which report
 
 
     await db.commit()
+
+    # 8. Demo governance data: approvals waiting for a human decision, and
+    #    the audit chain that records the decisions already taken.
+    #    Imported here because it depends on the incidents and users seeded
+    #    above.
+    from app.seed.demo_governance import seed_governance_data
+
+    await seed_governance_data(db)
+
     logger.info("Demo data seeding completed successfully.")

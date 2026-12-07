@@ -119,6 +119,13 @@ class AuditEvent(Base):
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
+    # Monotonic insertion counter. The chain is ordered by this column rather
+    # than by created_at, because two events written in the same transaction
+    # can share a timestamp, and a tie in the ordering makes the chain look
+    # tampered with when it is in fact intact.
+    sequence: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, index=True
+    )
     actor: Mapped[str] = mapped_column(String(255), nullable=False)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     entity_type: Mapped[str] = mapped_column(String(64), nullable=False)

@@ -21,12 +21,28 @@ import { humanize, formatDateTime, shortHash, errorMessage } from '../lib/format
  * Types local to this page.
  * ------------------------------------------------------------------------- */
 
+interface InvalidEvent {
+  id?: string;
+  event_type?: string;
+  entity_type?: string;
+  entity_id?: string;
+  index?: number;
+  stored_hash?: string;
+  recomputed_hash?: string;
+  stored_previous_hash?: string;
+  expected_previous_hash?: string;
+}
+
 interface ChainVerification {
   verified: boolean;
   events_checked: number;
-  first_invalid_event?: string | number | null;
+  /** The server reports the offending event as an object; older builds sent an id. */
+  first_invalid_event?: InvalidEvent | string | number | null;
   tampering_detected?: boolean;
   algorithm?: string;
+  genesis_hash?: string;
+  head_hash?: string;
+  link_formula?: string;
   message?: string;
 }
 
@@ -90,7 +106,7 @@ export const AuditPage: React.FC = () => {
     setIsLoading(true);
     setLoadError(null);
     const [eventsRes, usersRes] = await Promise.allSettled([
-      auditApi.listEvents(50),
+      auditApi.listEvents(200),
       usersApi.list(),
     ]);
     if (eventsRes.status === 'fulfilled') {
@@ -195,8 +211,18 @@ export const AuditPage: React.FC = () => {
       </AlertStrip>
     );
   } else {
-    const firstInvalid = verificationResult.first_invalid_event;
-    const hasFirstInvalid = firstInvalid !== null && firstInvalid !== undefined && firstInvalid !== '';
+    const rawInvalid = verificationResult.first_invalid_event;
+    const hasFirstInvalid =
+      rawInvalid !== null && rawInvalid !== undefined && rawInvalid !== '';
+    const invalid =
+      typeof rawInvalid === 'object' ? (rawInvalid as InvalidEvent) : null;
+    const invalidLabel = invalid
+      ? `${invalid.event_type ? humanize(invalid.event_type) : 'Event'}${
+          invalid.entity_id ? ` ${invalid.entity_id}` : ''
+        }`
+      : hasFirstInvalid
+        ? String(rawInvalid)
+        : '';
     strip = (
       <AlertStrip tone="bad" icon={<ShieldAlert className="h-5 w-5" />} action={verifyButton}>
         <span className="font-semibold">Tampering detected</span>
@@ -204,7 +230,7 @@ export const AuditPage: React.FC = () => {
           {hasFirstInvalid ? (
             <>
               {' '}
-              — first invalid event: <span className="font-mono text-ink">{String(firstInvalid)}</span>.
+              — first invalid event: <span className="font-mono text-ink">{invalidLabel}</span>.
             </>
           ) : (
             <> — the server did not report which event failed.</>
@@ -216,6 +242,63 @@ export const AuditPage: React.FC = () => {
       </AlertStrip>
     );
   }
+
+  /* ----- How the chain is verified ---------------------------------------- */
+
+  const chainDetail =
+    verificationResult && (verificationResult.genesis_hash || verificationResult.link_formula) ? (
+      <div className="panel-flat space-y-4 px-5 py-4">
+        <div>
+          <div className="eyebrow mb-2">How this is verified</div>
+          <p className="text-sm leading-relaxed text-ink-muted">
+            Every event stores the hash of the event before it, so the trail is a chain rather
+            than a list. Each hash covers the previous hash plus the event content, which means
+            editing any event changes its own hash and breaks every link after it. Verification
+            recomputes the hashes from the first event to the latest and compares them, so an
+            altered or removed event is detected.
+          </p>
+        </div>
+
+        {verificationResult.link_formula && (
+          <div>
+            <div className="meta-text mb-1.5">Link formula</div>
+            <code className="block break-words rounded-lg border border-line bg-surface-sunken px-3 py-2 font-mono text-sm text-ink">
+              {verificationResult.link_formula}
+            </code>
+          </div>
+        )}
+
+        {verificationResult.genesis_hash && (
+          <div>
+            <div className="meta-text mb-1.5">Genesis hash (first event links to this)</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <code
+                className="break-all rounded-lg border border-line bg-surface-sunken px-3 py-1.5 font-mono text-sm text-ink"
+                title={verificationResult.genesis_hash}
+              >
+                {shortHash(verificationResult.genesis_hash, 32)}
+              </code>
+              <CopyButton value={verificationResult.genesis_hash} label="Copy genesis hash" />
+            </div>
+          </div>
+        )}
+
+        {verificationResult.head_hash && (
+          <div>
+            <div className="meta-text mb-1.5">Head hash (latest event)</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <code
+                className="break-all rounded-lg border border-line bg-surface-sunken px-3 py-1.5 font-mono text-sm text-ink"
+                title={verificationResult.head_hash}
+              >
+                {shortHash(verificationResult.head_hash, 32)}
+              </code>
+              <CopyButton value={verificationResult.head_hash} label="Copy head hash" />
+            </div>
+          </div>
+        )}
+      </div>
+    ) : null;
 
   /* ----- Events section body ---------------------------------------------- */
 
@@ -337,7 +420,7 @@ export const AuditPage: React.FC = () => {
             </pre>
             <p>Algorithm: SHA-256. The first event links to a hash of all zeros.</p>
             <p>
-              This page shows the latest 50 events. Verifying the chain checks every stored event,
+              This page shows the latest events. Verifying the chain checks every stored event,
               not only the ones listed here.
             </p>
           </AboutPopover>
@@ -345,6 +428,8 @@ export const AuditPage: React.FC = () => {
       />
 
       {strip}
+
+      {chainDetail}
 
       <Section
         title="Events"

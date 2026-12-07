@@ -90,6 +90,42 @@ def _apply_additive_migrations(conn) -> None:
             conn.execute(text(ddl))
 
     _normalise_circuit_breaker_agent_ids(conn)
+    _backfill_audit_event_sequence(conn)
+
+
+def _backfill_audit_event_sequence(conn) -> None:
+    """Give every existing audit event its position in the chain.
+
+    The audit chain is ordered by ``sequence``. An older deployment stored
+    only the timestamp, so the existing rows all carry the default value of
+    zero after the column is added. Re-numbering them by their original
+    timestamp restores the order they were written in, which keeps the chain
+    verifiable after the upgrade.
+    """
+    inspector = inspect(conn)
+    if "audit_events" not in set(inspector.get_table_names()):
+        return
+
+    columns = {c["name"] for c in inspector.get_columns("audit_events")}
+    if "sequence" not in columns:
+        return
+
+    rows = conn.execute(
+        text("SELECT id, sequence FROM audit_events ORDER BY created_at ASC, id ASC")
+    ).fetchall()
+    if not rows:
+        return
+
+    if all((row.sequence or 0) > 0 for row in rows):
+        # Already numbered; nothing to do.
+        return
+
+    logger.info("Backfilling audit event sequence for %d rows.", len(rows))
+    for position, row in enumerate(rows, start=1):
+        conn.execute(
+            text("UPDATE audit_events SET sequence = :sequence WHERE id = :row_id"),
+            {"sequence": position, "row_id": row[0]},
+        )
 
 
 def _normalise_circuit_breaker_agent_ids(conn) -> None:

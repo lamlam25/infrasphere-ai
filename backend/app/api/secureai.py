@@ -4,6 +4,7 @@ security events, policy inspection, and threat metrics.
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
@@ -11,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.audit import create_audit_event
 from app.core.security import get_current_user, require_role
 from app.models.event import SecurityEvent, SecurityEventAction, SecurityEventSeverity
 from app.models.user import User
@@ -54,10 +56,63 @@ def _to_inspect_response(res) -> InspectResponse:
 @router.post("/inspect", response_model=InspectResponse)
 async def inspect_input(
     req: InspectRequest,
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Inspect text in production flow."""
+    """Inspect text in production flow.
+
+    The inspection is written to the security log and to the tamper-evident
+    audit chain, so the Audit page shows that the prompt was inspected and
+    can prove the record was not altered afterwards.
+    """
     res = prompt_guard.inspect(req.text, req.context)
+
+    input_hash = hashlib.sha256(req.text.encode()).hexdigest()
+    # The detector reports a risk level and an action; both are mapped onto
+    # the stored enums defensively, because a value outside the enum would
+    # otherwise fail the request with a 500.
+    try:
+        severity = SecurityEventSeverity(res.risk_level)
+    except ValueError:
+        severity = SecurityEventSeverity.low
+    try:
+        action = SecurityEventAction(res.action)
+    except ValueError:
+        action = SecurityEventAction.allow
+    event = SecurityEvent(
+        actor_id=current_user.id,
+        agent_id="security_guardian",
+        threat_type=res.threat_type,
+        severity=severity,
+        action=action,
+        input_hash=input_hash,
+        metadata_json={
+            "reason": res.reason,
+            "confidence": res.confidence,
+            "detection_method": res.detection_method,
+            "matched_patterns": res.matched_patterns,
+        },
+    )
+    db.add(event)
+    await db.flush()
+
+    await create_audit_event(
+        db=db,
+        actor=current_user.id,
+        event_type="secureai_inspection",
+        entity_type="security_event",
+        entity_id=event.id,
+        payload_json={
+            "decision": res.action,
+            "threat_type": res.threat_type,
+            "risk_level": res.risk_level,
+            "confidence": res.confidence,
+            "detection_method": res.detection_method,
+            "input_hash": input_hash,
+        },
+    )
+    await db.commit()
+
     return InspectResponse(
         threat_type=res.threat_type,
         risk_level=res.risk_level,
@@ -195,12 +250,6 @@ async def secureai_inspect(
     """Inspect a prompt and persist the outcome as a security event."""
     res = prompt_guard.inspect(req.text, req.context)
 
-    severity_map = {
-        "allow": SecurityEventSeverity.low,
-        "flag": SecurityEventSeverity.medium,
-        "quarantine": SecurityEventSeverity.high,
-        "block": SecurityEventSeverity.critical,
-    }
     action_map = {
         "allow": SecurityEventAction.allow,
         "flag": SecurityEventAction.flag,
@@ -214,10 +263,17 @@ async def secureai_inspect(
     if res.reason:
         reasons.append(res.reason)
 
+    try:
+        severity = SecurityEventSeverity(res.risk_level)
+    except ValueError:
+        severity = SecurityEventSeverity.low
+
     event = SecurityEvent(
         actor_id=current_user.id,
         threat_type=res.threat_type,
-        severity=severity_map.get(res.action, SecurityEventSeverity.low),
+        # The severity records how risky the input was, which is what the
+        # detector reports; the action records what the platform did with it.
+        severity=severity,
         action=action_map.get(res.action, SecurityEventAction.allow),
         input_hash=PromptGuard.input_hash(req.text),
         metadata_json={
@@ -228,6 +284,28 @@ async def secureai_inspect(
         },
     )
     db.add(event)
+    await db.flush()
+
+    # The Audit page states that events are written when someone inspects a
+    # prompt in SecureAI. Writing only the security event left the audit
+    # trail empty, so the inspection is also recorded in the tamper-evident
+    # hash chain here.
+    await create_audit_event(
+        db=db,
+        actor=current_user.id,
+        event_type="secureai_inspection",
+        entity_type="security_event",
+        entity_id=event.id,
+        payload_json={
+            "decision": res.action,
+            "threat_type": res.threat_type,
+            "risk_level": res.risk_level,
+            "confidence": res.confidence,
+            "detection_method": res.detection_method,
+            "input_hash": event.input_hash,
+            "reasons": reasons,
+        },
+    )
     await db.commit()
     await db.refresh(event)
 

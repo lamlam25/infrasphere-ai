@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agentops.circuit_breaker import CircuitBreaker
 from app.agentops.tracing import trace_manager
+from app.core.audit import create_audit_event
 from app.core.database import get_db
 from app.core.exceptions import NotFoundError
 from app.core.security import get_current_user, require_role
@@ -503,7 +504,11 @@ async def agentops_trip_circuit_breaker(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("manager", "admin")),
 ):
-    """Trip an agent's circuit breaker, persisting the open state."""
+    """Trip an agent's circuit breaker, persisting the open state.
+
+    The trip is written to the audit chain: opening a breaker stops an agent
+    from acting, so the decision has to be traceable and tamper-evident.
+    """
     breaker_id = await _resolve_breaker_agent_id(db, agent_id)
 
     state = await _get_or_create_breaker(db, breaker_id)
@@ -511,6 +516,20 @@ async def agentops_trip_circuit_breaker(
     state.reason = (req.reason if req else None) or "Manual operator trip"
     state.trip_count = (state.trip_count or 0) + 1
     state.tripped_at = datetime.now(timezone.utc)
+
+    await create_audit_event(
+        db=db,
+        actor=current_user.id,
+        event_type="circuit_breaker_tripped",
+        entity_type="agent",
+        entity_id=breaker_id,
+        payload_json={
+            "state": state.state,
+            "reason": state.reason,
+            "trip_count": state.trip_count,
+            "tripped_at": state.tripped_at.isoformat(),
+        },
+    )
     await db.commit()
     await db.refresh(state)
 
@@ -529,13 +548,26 @@ async def agentops_reset_circuit_breaker(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("manager", "admin")),
 ):
-    """Reset an agent's circuit breaker back to closed."""
+    """Reset an agent's circuit breaker back to closed.
+
+    The reset is written to the audit chain, so re-enabling an agent that
+    was stopped is as traceable as stopping it.
+    """
     breaker_id = await _resolve_breaker_agent_id(db, agent_id)
 
     state = await _get_or_create_breaker(db, breaker_id)
     state.state = "closed"
     state.reason = None
     state.tripped_at = None
+
+    await create_audit_event(
+        db=db,
+        actor=current_user.id,
+        event_type="circuit_breaker_reset",
+        entity_type="agent",
+        entity_id=breaker_id,
+        payload_json={"state": state.state},
+    )
     await db.commit()
     await db.refresh(state)
 
