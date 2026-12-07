@@ -6,7 +6,11 @@ services:
     # Track main explicitly: the frontend contract and the backend routes
     # have to be deployed from the same commit.
     branch: main
-    buildCommand: pip install -r requirements.txt && python test_init.py
+    # The database is created and seeded by the application when it starts,    
+    # so the build step only installs the dependencies. Seeding during the     
+    # build would write to the disk with a build-time copy of the code, and     
+    # the data would then be stale on the next release that changed the seed.
+    buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/v1/health
     # The backend is rebuilt and redeployed whenever the branch changes, so
@@ -48,6 +52,19 @@ services:
         value: 120
       - key: MAX_PARALLEL_AGENTS
         value: 3
+    # The application stores its data in SQLite. Without a disk the database
+    # lives in the container filesystem, which Render discards on every
+    # deploy, so each deployment started from an empty database and the
+    # approvals, the audit trail and the recorded decisions were all lost.
+    #
+    # The service has rootDir "backend", so the database resolves to
+    # /opt/render/project/src/backend/data. The disk is mounted at that path
+    # to match it. The mount path is owned by the disk, so the directory
+    # exists before the application creates the database file inside it.
+    disk:
+      name: infrasphere-backend-data
+      mountPath: /opt/render/project/src/backend/data
+      sizeGB: 1
 
   - type: web
     name: infrasphere-frontend
