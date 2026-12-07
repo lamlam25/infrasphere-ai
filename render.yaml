@@ -3,6 +3,9 @@ services:
     name: infrasphere-backend
     runtime: python
     rootDir: backend
+    # Track main explicitly: the frontend contract and the backend routes
+    # have to be deployed from the same commit.
+    branch: main
     buildCommand: pip install -r requirements.txt && python test_init.py
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/v1/health
@@ -50,6 +53,8 @@ services:
     name: infrasphere-frontend
     runtime: static
     rootDir: frontend
+    # Track main explicitly, matching the backend service.
+    branch: main
     # A static site has no runtime environment, so the API origin is baked
     # in at build time. VITE_API_BASE_URL is exported before `vite build`
     # and read by src/services/api.ts.
