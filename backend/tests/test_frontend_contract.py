@@ -272,6 +272,52 @@ async def test_secureai_inspect_returns_frontend_field_names(client):
     assert isinstance(data["confidence"], (int, float))
 
 
+def test_frontend_does_not_call_its_own_origin_for_api_traffic():
+    """The API client must not send /api traffic to the frontend origin.
+
+    A static host answers an unmatched path with an empty 200 and no
+    Content-Type. Axios treats that as a successful response with no body,
+    so the app sees "Network Error" and login silently fails, with no
+    useful message. The client must therefore resolve to an absolute
+    backend origin rather than a relative /api path whenever it runs on a
+    deployed host.
+    """
+    if not _FRONTEND_API_FILE.exists():
+        pytest.skip(f"frontend api client not found at {_FRONTEND_API_FILE}")
+
+    source = _FRONTEND_API_FILE.read_text(encoding="utf-8")
+
+    # The empty-string return is only allowed for the local dev proxy.
+    assert "return ''" in source, (
+        "frontend api client must return an empty base only for localhost"
+    )
+
+    # There has to be an absolute fallback for every other host.
+    assert re.search(
+        r"const\s+PUBLISHED_API_BASE\s*=\s*['\"]https://", source
+    ), (
+        "frontend api client must fall back to an absolute https backend "
+        "origin so a deployed static host never receives its own /api calls"
+    )
+
+    # The localhost branch must run before the published fallback, so local
+    # development keeps using the dev proxy instead of the deployed backend.
+    local_at = source.find("'localhost'")
+    published_return_at = source.find("return PUBLISHED_API_BASE")
+    assert local_at != -1, (
+        "frontend api client must detect localhost and use the same-origin "
+        "/api path handled by the Vite dev proxy"
+    )
+    assert published_return_at != -1, (
+        "frontend api client must fall back to PUBLISHED_API_BASE for every "
+        "host that is not localhost"
+    )
+    assert local_at < published_return_at, (
+        "the localhost check must come before the published backend default "
+        "so local development keeps using the dev proxy"
+    )
+
+
 @pytest.mark.asyncio
 async def test_secureai_inspect_detects_injection_and_allows_benign(client):
     """Detection is input-dependent: an attack is blocked, a benign report allowed."""
