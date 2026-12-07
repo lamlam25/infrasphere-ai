@@ -56,15 +56,17 @@ services:
     # Track main explicitly, matching the backend service.
     branch: main
     # A static site has no runtime environment, so the API origin is baked
-    # in at build time. VITE_API_BASE_URL is exported before `vite build`
-    # and read by src/services/api.ts.
+    # in at build time. `export` is used rather than an inline prefix so the
+    # variable is set for the whole build step regardless of the shell
+    # Render invokes.
     #
     # It points at the sibling backend service on the same Render platform.
     # Override it by setting VITE_API_BASE_URL in the Render dashboard if
     # the backend is hosted elsewhere.
     buildCommand: >-
       npm install --legacy-peer-deps &&
-      VITE_API_BASE_URL=https://infrasphere-backend.onrender.com npm run build
+      export VITE_API_BASE_URL=https://infrasphere-backend.onrender.com &&
+      npm run build
     staticPublishPath: dist
     autoDeployTrigger: commit
     # Every unmatched path is rewritten to index.html so the React Router

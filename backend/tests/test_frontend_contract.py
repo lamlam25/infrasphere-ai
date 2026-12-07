@@ -166,20 +166,85 @@ def test_frontend_api_base_url_is_not_hardcoded():
 
     source = _FRONTEND_API_FILE.read_text(encoding="utf-8")
 
-    # Any https:// URL that is not a documentation example is a hardcoded host.
-    hardcoded = [
-        url
-        for url in re.findall(r"https://[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", source)
-        if "example.com" not in url and "onrender.com" not in url
+    # A backend host may appear only as an explicitly named, overridable
+    # default constant. An inline host inside the request path would mean
+    # the build could not be repointed without editing source.
+    inline_hosts = [
+        line
+        for line in source.splitlines()
+        if "http://" in line or "https://" in line
+        if "PUBLISHED_API_BASE" not in line
+        if "example.com" not in line
+        if not line.strip().startswith("*")
+        if not line.strip().startswith("//")
     ]
-    assert not hardcoded, (
-        f"frontend api client hardcodes backend hosts: {hardcoded}. "
-        "Use VITE_API_BASE_URL instead."
+    assert not inline_hosts, (
+        "frontend api client hardcodes backend hosts inline: "
+        f"{inline_hosts}. Use the PUBLISHED_API_BASE constant or "
+        "VITE_API_BASE_URL instead."
     )
 
     assert "VITE_API_BASE_URL" in source, (
         "frontend api client must read the backend origin from "
         "import.meta.env.VITE_API_BASE_URL"
+    )
+
+    # A static site has no runtime environment, so the bundle must carry a
+    # usable default. Without it a build that does not export
+    # VITE_API_BASE_URL falls back to a relative /api path that the static
+    # host does not proxy, and every request 404s with an empty dashboard.
+    assert "PUBLISHED_API_BASE" in source, (
+        "frontend api client must define a PUBLISHED_API_BASE default so a "
+        "build without VITE_API_BASE_URL still reaches the backend"
+    )
+
+
+def test_frontend_api_base_resolves_to_a_backend_host():
+    """The API client must always resolve to a usable backend origin.
+
+    A static site has no runtime environment. If the build command does not
+    export VITE_API_BASE_URL, the bundle falls back to a relative /api path
+    that the static host does not proxy, so every request 404s and the
+    dashboard renders empty. This test pins that the fallback default exists
+    and is a real absolute origin.
+    """
+    if not _FRONTEND_API_FILE.exists():
+        pytest.skip(f"frontend api client not found at {_FRONTEND_API_FILE}")
+
+    source = _FRONTEND_API_FILE.read_text(encoding="utf-8")
+
+    match = re.search(
+        r"const\s+PUBLISHED_API_BASE\s*=\s*['\"]([^'\"]+)['\"]", source
+    )
+    assert match, (
+        "frontend api client must define PUBLISHED_API_BASE as an absolute "
+        "origin, for example 'https://host'"
+    )
+
+    default = match.group(1)
+    assert default.startswith("https://"), (
+        f"PUBLISHED_API_BASE must be an absolute https origin, got {default!r}"
+    )
+    assert not default.rstrip("/").endswith("/api/v1"), (
+        "PUBLISHED_API_BASE must be the backend origin only; the client "
+        "appends /api/v1 itself"
+    )
+
+
+def test_localhost_never_uses_the_published_backend():
+    """Local development must keep using the Vite dev proxy.
+
+    Pointing the dev server at the published backend would make local
+    changes read production data.
+    """
+    if not _FRONTEND_API_FILE.exists():
+        pytest.skip(f"frontend api client not found at {_FRONTEND_API_FILE}")
+
+    source = _FRONTEND_API_FILE.read_text(encoding="utf-8")
+
+    assert "localhost" in source and "127.0.0.1" in source, (
+        "frontend api client must detect localhost and use the same-origin "
+        "/api path handled by the Vite dev proxy"
     )
 
 

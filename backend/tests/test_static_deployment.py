@@ -98,6 +98,58 @@ def test_render_blueprint_declares_an_spa_rewrite():
     )
 
 
+def test_built_bundle_reaches_the_backend():
+    """The built bundle must contain the backend origin.
+
+    This is the check that catches the failure where the static build ran
+    without VITE_API_BASE_URL: the bundle shipped with a relative /api path,
+    every request 404ed at the static host, and the dashboard rendered empty
+    while the pages themselves looked fine.
+    """
+    dist = FRONTEND_DIR / "dist"
+    assets = dist / "assets"
+    if not assets.exists():
+        pytest.skip(f"frontend build output not found at {assets}")
+
+    bundles = list(assets.glob("*.js"))
+    if not bundles:
+        pytest.skip(f"no javascript bundle found in {assets}")
+
+    source = "\n".join(b.read_text(encoding="utf-8", errors="ignore") for b in bundles)
+
+    assert "PUBLISHED_API_BASE" not in source, (
+        "the built bundle must not contain the raw constant name; it must "
+        "contain the resolved origin"
+    )
+
+    # The resolved default origin must be present in the built output.
+    assert "infrasphere-backend" in source, (
+        "the built bundle does not contain the backend origin. The build ran "
+        "without VITE_API_BASE_URL, so the client fell back to a relative "
+        "/api path that the static host does not proxy."
+    )
+
+
+def test_built_fallback_page_uses_absolute_asset_paths():
+    """dist/404.html must reference assets with absolute paths.
+
+    The fallback document is served at the requested URL, so a relative
+    asset path would resolve under that URL and 404.
+    """
+    fallback = FRONTEND_DIR / "dist" / "404.html"
+    if not fallback.exists():
+        pytest.skip(f"built fallback page not found at {fallback}")
+
+    html = fallback.read_text(encoding="utf-8")
+
+    assert 'src="/assets/' in html, (
+        "dist/404.html must reference the script with an absolute path"
+    )
+    assert 'href="/assets/' in html, (
+        "dist/404.html must reference the stylesheet with an absolute path"
+    )
+
+
 def test_render_blueprint_builds_frontend_with_the_api_base_url():
     """The static build must bake in the backend origin.
 

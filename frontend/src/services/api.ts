@@ -8,19 +8,41 @@ import { AgentRun, AgentSpan, CircuitBreaker } from '../types';
  *   1. `VITE_API_BASE_URL` — explicit override, set at build time by the
  *      deployment (see render.yaml). Always wins so a staging or preview
  *      build can point at a different backend.
- *   2. Empty string — the request stays same-origin and the Vite dev
+ *   2. `window.__INFRASPHERE_API_BASE__` — a value injected by a config file
+ *      served alongside the app. Lets a static site be repointed without a
+ *      rebuild.
+ *   3. The published backend origin for this deployment.
+ *   4. Empty string — the request stays same-origin and the Vite dev
  *      proxy (local) or the nginx reverse proxy (Docker Compose) forwards
  *      it to the backend.
  *
- * The previous build hardcoded `https://infrasphere-backend.onrender.com`,
- * which broke the app on any other host and on a renamed Render service.
+ * The fallback matters: a static host has no runtime environment, so if the
+ * build command does not export VITE_API_BASE_URL the bundle would fall
+ * back to a relative /api path that the static host does not proxy, and
+ * every request would 404 with an empty dashboard.
  */
+const PUBLISHED_API_BASE = 'https://infrasphere-backend.onrender.com';
+
 function resolveApiBase(): string {
   const configured = import.meta.env.VITE_API_BASE_URL;
   if (typeof configured === 'string' && configured.trim()) {
     return configured.trim().replace(/\/+$/, '');
   }
-  return '';
+
+  if (typeof window !== 'undefined') {
+    const injected = (window as any).__INFRASPHERE_API_BASE__;
+    if (typeof injected === 'string' && injected.trim()) {
+      return injected.trim().replace(/\/+$/, '');
+    }
+
+    // Local development: the Vite dev server proxies /api to the backend.
+    const { hostname } = window.location;
+    if (hostname === 'localhost' || hostname === '127.0.0.1') {
+      return '';
+    }
+  }
+
+  return PUBLISHED_API_BASE;
 }
 
 const apiBase = resolveApiBase();
