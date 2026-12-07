@@ -76,6 +76,12 @@ services:
     # the built index.html itself. Render only applies a rule when no real
     # file exists at the requested path, so hashed assets under /assets are
     # still served directly.
+    #
+    # The build also writes a copy of the app under each static route name
+    # (login, incidents, ...) so those paths resolve to a real file and are
+    # served with HTTP 200 even when this rule has not been applied. The
+    # rewrite covers the dynamic routes the build cannot enumerate, such as
+    # /incidents/INC-1041.
     routes:
       - type: rewrite
         source: /*
