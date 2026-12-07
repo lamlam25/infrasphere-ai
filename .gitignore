@@ -53,3 +53,14 @@ data/uploads/*
 *.swo
 .DS_Store
 Thumbs.db
+
+# Local DB recovery leftovers (not part of the app)
+backend/_*.py
+backend/data/*.db
+backend/data/*.bak
+backend/data/*.pkl
+backend/data/*.err
+backend/data/rootpages.json
+backend/data/recovered_schema.sql
+backend/data/qdrant/
+backend/data/uploads/
