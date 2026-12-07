@@ -91,12 +91,28 @@ page.on('requestfailed', (r) => {
 
   await page.locator('#login-email').fill(EMAIL);
   await page.locator('#login-password').fill(PASSWORD);
-  await page.locator('form button[type="submit"]').first().click();
+
+  // The submit handler is attached by React, so wait for the button to be
+  // enabled before clicking. The request itself can be slow while the
+  // backend wakes up, so the click must not be retried once it is in
+  // flight: the button shows "Signing in..." and is disabled at that point.
+  const submit = page.locator('form button[type="submit"]').first();
+  await submit.waitFor({ state: 'visible' });
+  await page.waitForFunction(
+    () => {
+      const b = document.querySelector('form button[type="submit"]');
+      return b && !b.disabled;
+    },
+    { timeout: 30000 }
+  );
+  await submit.click();
 
   let navigated = true;
   try {
     await page.waitForFunction(() => !window.location.pathname.startsWith('/login'), {
-      timeout: 45000,
+      // The backend is a free-tier service that sleeps when idle, so the
+      // first request after a quiet period can take a while to answer.
+      timeout: 90000,
     });
   } catch {
     navigated = false;
