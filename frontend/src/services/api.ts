@@ -1,8 +1,30 @@
 import axios from 'axios';
 import { AgentRun, AgentSpan, CircuitBreaker } from '../types';
 
-const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-const apiBase = import.meta.env.VITE_API_BASE_URL || (isLocalhost ? '' : 'https://infrasphere-backend.onrender.com');
+/**
+ * Resolve the backend origin the API client talks to.
+ *
+ * Order of precedence:
+ *   1. `VITE_API_BASE_URL` — explicit override, set at build time by the
+ *      deployment (see render.yaml). Always wins so a staging or preview
+ *      build can point at a different backend.
+ *   2. Empty string — the request stays same-origin and the Vite dev
+ *      proxy (local) or the nginx reverse proxy (Docker Compose) forwards
+ *      it to the backend.
+ *
+ * The previous build hardcoded `https://infrasphere-backend.onrender.com`,
+ * which broke the app on any other host and on a renamed Render service.
+ */
+function resolveApiBase(): string {
+  const configured = import.meta.env.VITE_API_BASE_URL;
+  if (typeof configured === 'string' && configured.trim()) {
+    return configured.trim().replace(/\/+$/, '');
+  }
+  return '';
+}
+
+const apiBase = resolveApiBase();
+
 const api = axios.create({
   baseURL: `${apiBase}/api/v1`,
   headers: {

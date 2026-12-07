@@ -6,6 +6,9 @@ services:
     buildCommand: pip install -r requirements.txt && python test_init.py
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/v1/health
+    # The backend is rebuilt and redeployed whenever the branch changes, so
+    # the route contract in the repo always matches the running service.
+    autoDeployTrigger: commit
     envVars:
       - key: APP_ENV
         value: production
@@ -47,12 +50,25 @@ services:
     name: infrasphere-frontend
     runtime: static
     rootDir: frontend
-    buildCommand: npm install --legacy-peer-deps && npm run build
+    # A static site has no runtime environment, so the API origin is baked
+    # in at build time. VITE_API_BASE_URL is exported before `vite build`
+    # and read by src/services/api.ts.
+    #
+    # It points at the sibling backend service on the same Render platform.
+    # Override it by setting VITE_API_BASE_URL in the Render dashboard if
+    # the backend is hosted elsewhere.
+    buildCommand: >-
+      npm install --legacy-peer-deps &&
+      VITE_API_BASE_URL=https://infrasphere-backend.onrender.com npm run build
     staticPublishPath: dist
-    # Every unmatched path is served by index.html so the React Router can
-    # handle deep links such as /login and /incidents/INC-0041. The build
-    # also emits dist/_redirects and dist/404.html for hosts that prefer
-    # those mechanisms.
+    autoDeployTrigger: commit
+    # Every unmatched path is rewritten to index.html so the React Router
+    # can handle deep links such as /login and /incidents/INC-0041.
+    #
+    # The rewrite must come before any asset rule, and the destination is
+    # the built index.html itself. Render only applies a rule when no real
+    # file exists at the requested path, so hashed assets under /assets are
+    # still served directly.
     routes:
       - type: rewrite
         source: /*

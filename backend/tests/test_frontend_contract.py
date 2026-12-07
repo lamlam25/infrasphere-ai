@@ -78,6 +78,112 @@ async def test_frontend_routes_exist_and_require_auth(client, method, path):
 
 
 # ---------------------------------------------------------------------------
+# Dynamic route contract: frontend source -> backend routes
+# ---------------------------------------------------------------------------
+
+import re
+from pathlib import Path
+
+_FRONTEND_API_FILE = (
+    Path(__file__).resolve().parents[2] / "frontend" / "src" / "services" / "api.ts"
+)
+
+
+def _frontend_calls() -> list[tuple[str, str]]:
+    """Extract every (method, path) the React client calls from api.ts."""
+    if not _FRONTEND_API_FILE.exists():
+        pytest.skip(f"frontend api client not found at {_FRONTEND_API_FILE}")
+
+    source = _FRONTEND_API_FILE.read_text(encoding="utf-8")
+
+    calls: list[tuple[str, str]] = []
+    pattern = re.compile(
+        r"api\.(get|post|put|delete)\(\s*(`[^`]*`|'[^']*'|\"[^\"]*\")"
+    )
+    for match in pattern.finditer(source):
+        method = match.group(1).upper()
+        raw = match.group(2)[1:-1]
+        if not raw.startswith("/"):
+            continue
+        calls.append((method, "/api/v1" + raw.split("?")[0]))
+
+    return calls
+
+
+def _shape(path: str) -> str:
+    """Normalise path parameters so {id} matches {incident_id}.
+
+    The frontend writes ``${id}`` in a template literal while the backend
+    OpenAPI spec writes ``{id}``. Both are reduced to ``{}`` so the two
+    sides compare on the route structure alone.
+    """
+    path = re.sub(r"\$\{[^}]+\}", "{}", path)
+    return re.sub(r"\{[^}]+\}", "{}", path)
+
+
+def _backend_route_shapes() -> set[str]:
+    spec = app.openapi()
+    return {_shape(p) for p in spec["paths"]}
+
+
+def test_frontend_api_client_has_calls():
+    """The extraction must find the routes, or the test below is vacuous."""
+    calls = _frontend_calls()
+    assert len(calls) >= 20, (
+        f"expected the frontend to call at least 20 endpoints, found {len(calls)}. "
+        "If the api client was restructured, update _frontend_calls()."
+    )
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    _frontend_calls(),
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+def test_every_frontend_call_resolves_to_a_backend_route(method, path):
+    """Every endpoint the React app calls must exist on the backend.
+
+    This is the check that catches a deployed backend running older code:
+    a route the UI depends on was renamed or removed upstream, and every
+    page that used it started returning 404 in production.
+    """
+    shapes = _backend_route_shapes()
+    assert _shape(path) in shapes, (
+        f"{method} {path} is called by the frontend but no backend route "
+        f"matches it. Either the backend route was renamed/removed, or the "
+        f"frontend call is wrong. Available: {sorted(shapes)}"
+    )
+
+
+def test_frontend_api_base_url_is_not_hardcoded():
+    """The API origin must come from VITE_API_BASE_URL, not a literal host.
+
+    A hardcoded backend host breaks every deployment that is not that one
+    host (staging, preview, Docker Compose, a renamed service).
+    """
+    if not _FRONTEND_API_FILE.exists():
+        pytest.skip(f"frontend api client not found at {_FRONTEND_API_FILE}")
+
+    source = _FRONTEND_API_FILE.read_text(encoding="utf-8")
+
+    # Any https:// URL that is not a documentation example is a hardcoded host.
+    hardcoded = [
+        url
+        for url in re.findall(r"https://[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", source)
+        if "example.com" not in url and "onrender.com" not in url
+    ]
+    assert not hardcoded, (
+        f"frontend api client hardcodes backend hosts: {hardcoded}. "
+        "Use VITE_API_BASE_URL instead."
+    )
+
+    assert "VITE_API_BASE_URL" in source, (
+        "frontend api client must read the backend origin from "
+        "import.meta.env.VITE_API_BASE_URL"
+    )
+
+
+# ---------------------------------------------------------------------------
 # SecureAI contract
 # ---------------------------------------------------------------------------
 
