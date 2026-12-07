@@ -165,3 +165,81 @@ def test_render_blueprint_builds_frontend_with_the_api_base_url():
     assert "VITE_API_BASE_URL" in content, (
         "render.yaml must set VITE_API_BASE_URL in the frontend build command"
     )
+
+
+def test_built_route_files_cover_every_client_side_route():
+    """Each static route must exist as a file in the build output.
+
+    A static host resolves a request by matching the path against the files
+    in the publish root, and it only serves an exact match: there is no
+    directory-index lookup and no rewrite unless the host is configured with
+    one. So a request for /login only answers with HTTP 200 when a file named
+    `login` exists at the publish root.
+
+    Before this was in place, every deep link came back as HTTP 404 and the
+    browser reported the navigation as failed even though the body was the
+    correct app shell.
+    """
+    dist = FRONTEND_DIR / "dist"
+    if not dist.exists():
+        pytest.skip(f"frontend build output not found at {dist}")
+
+    for route in ("login", "incidents", "secureai", "knowledge", "workforce",
+                  "agentops", "approvals", "audit"):
+        assert (dist / route).exists(), (
+            f"the build must emit dist/{route} so a direct visit to /{route} "
+            f"is answered with HTTP 200 instead of the static host's 404"
+        )
+
+
+def test_built_route_files_reference_assets_absolutely():
+    """A route document is served at its own path, so assets must be absolute.
+
+    The document for /incidents is served at /incidents. A relative /assets
+    reference would resolve to /incidents/assets/... and every asset would
+    404, which leaves the page blank.
+    """
+    dist = FRONTEND_DIR / "dist"
+    if not dist.exists():
+        pytest.skip(f"frontend build output not found at {dist}")
+
+    for route in ("login", "incidents", "audit"):
+        route_file = dist / route
+        if not route_file.exists():
+            pytest.skip(f"built route file not found at {route_file}")
+
+        html = route_file.read_text(encoding="utf-8")
+        assert 'src="/assets/' in html, (
+            f"dist/{route} must reference the script with an absolute path"
+        )
+        assert 'href="/assets/' in html, (
+            f"dist/{route} must reference the stylesheet with an absolute path"
+        )
+
+
+def test_client_side_routes_match_the_built_route_files():
+    """The published route files must cover the routes the app declares.
+
+    A route added to the React Router but not to the build output would
+    regress to a 404 on direct navigation, so the two lists are checked
+    against each other.
+    """
+    app_source = FRONTEND_DIR / "src" / "App.tsx"
+    if not app_source.exists():
+        pytest.skip(f"frontend app source not found at {app_source}")
+
+    source = app_source.read_text(encoding="utf-8")
+
+    declared = set(re.findall(r'<Route\s+path="([a-z\-]+)"', source))
+    declared.discard("login")  # declared at the top level, not nested
+
+    config = _build_config()
+    emitted = set(re.findall(r"'([a-z\-]+)',", config.split("SPA_ROUTES")[1].split("]")[0]))
+
+    assert declared, "no client-side routes found in App.tsx"
+    missing = declared - emitted
+    assert not missing, (
+        f"routes declared in App.tsx but not emitted by the build: "
+        f"{sorted(missing)}. A route that is not published regresses to a "
+        f"404 on direct navigation."
+    )
