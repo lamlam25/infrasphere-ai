@@ -72,9 +72,19 @@ class IncidentResponse(BaseModel):
 # ---- ID counter (simple in-memory sequential for demo; persistent via DB query) ----
 
 async def _next_incident_id(db: AsyncSession) -> str:
-    result = await db.execute(select(func.count()).select_from(Incident))
-    count = result.scalar_one() or 0
-    return f"INC-{(count + 1):04d}"
+    """Return one past the highest numeric incident ID.
+
+    Counting rows is not safe: the seed data uses non-contiguous IDs
+    (INC-0001..INC-0041 plus INC-10xx), so ``count + 1`` reproduced an ID
+    that already existed and the insert failed on the primary key.
+    """
+    result = await db.execute(select(Incident.id))
+    highest = 0
+    for (incident_id,) in result.all():
+        prefix, _, number = (incident_id or "").partition("-")
+        if prefix == "INC" and number.isdigit():
+            highest = max(highest, int(number))
+    return f"INC-{(highest + 1):04d}"
 
 
 # ---- Routes ----

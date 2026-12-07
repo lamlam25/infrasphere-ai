@@ -102,6 +102,23 @@ app = FastAPI(
 # Exception handlers
 register_exception_handlers(app)
 
+
+# Unhandled exceptions are otherwise turned into a 500 by Starlette's
+# ServerErrorMiddleware, which sits outside CORSMiddleware. That response has
+# no CORS headers, so the browser hides it and the UI only sees
+# "Network Error". Converting the exception here, inside CORSMiddleware
+# (registered below, so it wraps this one), keeps the headers on the 500.
+@app.middleware("http")
+async def _json_500_inside_cors(request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:  # noqa: BLE001 - never leak stack traces
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error", "type": "InternalServerError"},
+        )
+
 # CORS Configuration
 origins = [
     "http://localhost:5173",
