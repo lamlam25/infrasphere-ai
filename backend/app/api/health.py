@@ -1,6 +1,7 @@
 """Health check router."""
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
@@ -27,4 +28,8 @@ async def health_check(db: AsyncSession = Depends(get_db)):
         "db": db_status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "environment": settings.app_env,
+        # The commit the running image was built from. Render sets this at
+        # build time, so a deploy can be confirmed from outside without
+        # guessing which build is live.
+        "commit": os.environ.get("RENDER_GIT_COMMIT", "unknown")[:8],
     }
