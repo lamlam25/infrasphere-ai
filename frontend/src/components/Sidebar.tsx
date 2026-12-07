@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -9,111 +9,139 @@ import {
   Activity,
   CheckSquare,
   Lock,
-  Radio,
-  UserCheck
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
 
-const navItems = [
-  { path: '/', label: 'Overview & Map', icon: LayoutDashboard },
-  { path: '/incidents', label: 'Incidents Directory', icon: AlertTriangle },
-  { path: '/secureai', label: 'SecureAI Protection', icon: ShieldCheck, badge: 'Pillar 1' },
-  { path: '/knowledge', label: 'Knowledge Grid', icon: BookOpen, badge: 'Pillar 2' },
-  { path: '/workforce', label: 'WorkforceOS', icon: Users, badge: 'Pillar 3' },
-  { path: '/agentops', label: 'AgentOps Tracing', icon: Activity, badge: 'Pillar 4' },
-  { path: '/approvals', label: 'Human+AI Approvals', icon: CheckSquare, badge: 'Pillar 5' },
-  { path: '/audit', label: 'Tamper-Evident Audit', icon: Lock },
+interface NavItem {
+  path: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+interface NavGroup {
+  heading: string;
+  items: NavItem[];
+}
+
+const navGroups: NavGroup[] = [
+  {
+    heading: 'Monitor',
+    items: [
+      { path: '/', label: 'Overview & Map', icon: LayoutDashboard },
+      { path: '/incidents', label: 'Incidents', icon: AlertTriangle },
+    ],
+  },
+  {
+    heading: 'Intelligence',
+    items: [
+      { path: '/secureai', label: 'SecureAI', icon: ShieldCheck },
+      { path: '/knowledge', label: 'Knowledge Grid', icon: BookOpen },
+      { path: '/workforce', label: 'WorkforceOS', icon: Users },
+    ],
+  },
+  {
+    heading: 'Governance',
+    items: [
+      { path: '/agentops', label: 'AgentOps', icon: Activity },
+      { path: '/approvals', label: 'Approvals', icon: CheckSquare },
+      { path: '/audit', label: 'Audit', icon: Lock },
+    ],
+  },
 ];
 
+const COLLAPSE_KEY = 'infrasphere_sidebar_collapsed';
+
 export const Sidebar: React.FC = () => {
-  const { user, switchUser } = useAuth();
+  const [collapsed, setCollapsed] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem(COLLAPSE_KEY) === '1';
+  });
+
+  useEffect(() => {
+    window.localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0');
+  }, [collapsed]);
 
   return (
-    <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col h-screen sticky top-0">
-      {/* Brand Header */}
-      <div className="p-4 border-b border-slate-800">
-        <div className="flex items-center space-x-3">
-          <div className="w-9 h-9 rounded-lg bg-emerald-600 flex items-center justify-center font-bold text-white shadow-lg shadow-emerald-900/30">
-            IS
-          </div>
-          <div>
-            <div className="font-bold text-slate-100 text-sm tracking-wide">InfraSphere AI</div>
-            <div className="text-xs text-emerald-400 font-medium flex items-center space-x-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-              <span>InfraOps BD</span>
-            </div>
-          </div>
+    <aside
+      className={`sticky top-0 flex h-screen shrink-0 flex-col border-r border-line bg-surface transition-[width] ${
+        collapsed ? 'w-[68px]' : 'w-64'
+      }`}
+    >
+      {/* Brand */}
+      <div
+        className={`flex h-16 shrink-0 items-center border-b border-line ${
+          collapsed ? 'justify-center px-2' : 'gap-3 px-5'
+        }`}
+      >
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-sm font-bold text-accent-ink">
+          IS
         </div>
+        {!collapsed && (
+          <div className="min-w-0">
+            <div className="truncate text-base font-bold tracking-tight text-ink">InfraSphere AI</div>
+            <div className="truncate text-xs font-medium text-ink-faint">InfraOps BD</div>
+          </div>
+        )}
       </div>
 
-      {/* Navigation Links */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.path}
-              to={item.path}
-              className={({ isActive }) =>
-                `flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                  isActive
-                    ? 'bg-emerald-600/15 text-emerald-400 border border-emerald-500/20'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                }`
-              }
-            >
-              <div className="flex items-center space-x-3">
-                <Icon className="w-4 h-4" />
-                <span>{item.label}</span>
-              </div>
-              {item.badge && (
-                <span className="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700/50">
-                  {item.badge}
-                </span>
-              )}
-            </NavLink>
-          );
-        })}
+      {/* Navigation */}
+      <nav className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4">
+        {navGroups.map((group) => (
+          <div key={group.heading} className="mb-5 last:mb-0">
+            {!collapsed && (
+              <div className="eyebrow mb-2 px-2">{group.heading}</div>
+            )}
+            {collapsed && <div className="mx-2 mb-2 h-px bg-line" aria-hidden="true" />}
+            <ul className="space-y-1">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <li key={item.path}>
+                    <NavLink
+                      to={item.path}
+                      end={item.path === '/'}
+                      title={collapsed ? item.label : undefined}
+                      aria-label={collapsed ? item.label : undefined}
+                      className={({ isActive }) =>
+                        `flex items-center rounded-lg text-sm font-medium transition-colors ${
+                          collapsed ? 'h-11 w-full justify-center' : 'h-11 gap-3 px-3'
+                        } ${
+                          isActive
+                            ? 'bg-accent-soft text-accent'
+                            : 'text-ink-muted hover:bg-surface-raised hover:text-ink'
+                        }`
+                      }
+                    >
+                      <Icon className="h-5 w-5 shrink-0" />
+                      {!collapsed && <span className="truncate">{item.label}</span>}
+                    </NavLink>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
       </nav>
 
-      {/* Role Switcher Demo Control */}
-      <div className="p-3 border-t border-slate-800 bg-slate-950/40">
-        <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2 flex items-center justify-between">
-          <span>Demo Role Switcher</span>
-          <UserCheck className="w-3.5 h-3.5 text-slate-500" />
-        </div>
-        <div className="grid grid-cols-3 gap-1">
-          <button
-            onClick={() => switchUser('manager')}
-            className={`text-xs py-1 px-1.5 rounded text-center transition-colors font-medium ${
-              user?.role === 'manager'
-                ? 'bg-emerald-600 text-white font-semibold'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            Manager
-          </button>
-          <button
-            onClick={() => switchUser('analyst')}
-            className={`text-xs py-1 px-1.5 rounded text-center transition-colors font-medium ${
-              user?.role === 'analyst'
-                ? 'bg-blue-600 text-white font-semibold'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            Analyst
-          </button>
-          <button
-            onClick={() => switchUser('admin')}
-            className={`text-xs py-1 px-1.5 rounded text-center transition-colors font-medium ${
-              user?.role === 'admin'
-                ? 'bg-purple-600 text-white font-semibold'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            Admin
-          </button>
-        </div>
+      {/* Collapse toggle */}
+      <div className="border-t border-line p-3">
+        <button
+          type="button"
+          onClick={() => setCollapsed((value) => !value)}
+          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          className={`btn btn-ghost w-full ${collapsed ? 'px-0' : 'justify-start gap-3 px-3'}`}
+        >
+          {collapsed ? (
+            <PanelLeftOpen className="h-5 w-5" />
+          ) : (
+            <>
+              <PanelLeftClose className="h-5 w-5" />
+              <span className="text-sm">Collapse</span>
+            </>
+          )}
+        </button>
       </div>
     </aside>
   );

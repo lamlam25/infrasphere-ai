@@ -1,18 +1,47 @@
-import React, { useState, useEffect } from 'react';
-import {
-  Activity,
-  AlertOctagon,
-  RotateCcw,
-  Clock,
-  Zap,
-  CheckCircle,
-  XCircle,
-  Shield,
-  Layers,
-  Cpu
-} from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { agentOpsApi } from '../services/api';
 import { AgentRun, AgentSpan, CircuitBreaker } from '../types';
+import {
+  PageContainer,
+  PageHeader,
+  Section,
+  StatusPill,
+  LoadingState,
+  EmptyState,
+  ErrorState,
+  AboutPopover,
+  AlertStrip,
+} from '../components/ui';
+import type { StatusTone } from '../components/ui';
+import { humanize, formatDateTime, runStatusTone, errorMessage } from '../lib/format';
+
+/* ---------------------------------------------------------------------------
+ * Display helpers — presentation only.
+ * ------------------------------------------------------------------------- */
+
+function isTripped(cb: CircuitBreaker): boolean {
+  return cb.state === 'open' || cb.state === 'tripped';
+}
+
+function breakerState(cb: CircuitBreaker): { tone: StatusTone; label: string } {
+  if (isTripped(cb)) return { tone: 'bad', label: 'Tripped' };
+  if (cb.state === 'half_open') return { tone: 'warn', label: 'Testing' };
+  if (cb.state === 'closed') return { tone: 'good', label: 'Normal' };
+  return { tone: 'neutral', label: humanize(cb.state) };
+}
+
+function limitsText(limits: CircuitBreaker['limits'] | undefined): string {
+  if (!limits) return 'No limits reported';
+  const parts = [
+    limits.max_steps != null ? `${limits.max_steps} steps` : null,
+    limits.max_duration_seconds != null ? `${limits.max_duration_seconds} s` : null,
+    limits.max_repeated_calls != null ? `${limits.max_repeated_calls} repeats` : null,
+    limits.max_retries != null ? `${limits.max_retries} retries` : null,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : 'No limits reported';
+}
 
 export const AgentOpsPage: React.FC = () => {
   const [runs, setRuns] = useState<AgentRun[]>([]);
@@ -20,196 +49,317 @@ export const AgentOpsPage: React.FC = () => {
   const [spans, setSpans] = useState<AgentSpan[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
 
+  const [loading, setLoading] = useState(true);
+  const [runsError, setRunsError] = useState<string | null>(null);
+  const [breakersError, setBreakersError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingAgentId, setPendingAgentId] = useState<string | null>(null);
+
+  // Spans and the selected run are loaded/kept for parity with the existing
+  // data flow; they are not rendered on this page yet.
+  void spans;
+  void selectedRunId;
+
   useEffect(() => {
     loadAgentOpsData();
   }, []);
 
   const loadAgentOpsData = async () => {
-    try {
-      const [runsData, cbData, spansData] = await Promise.all([
-        agentOpsApi.listRuns(),
-        agentOpsApi.listCircuitBreakers(),
-        agentOpsApi.listSpans(),
-      ]);
-      setRuns(runsData);
-      setCircuitBreakers(cbData);
-      setSpans(spansData);
-      if (runsData.length > 0) {
-        setSelectedRunId(runsData[0].id);
+    const [runsRes, cbRes, spansRes] = await Promise.allSettled([
+      agentOpsApi.listRuns(),
+      agentOpsApi.listCircuitBreakers(),
+      agentOpsApi.listSpans(),
+    ]);
+
+    if (runsRes.status === 'fulfilled') {
+      setRuns(runsRes.value);
+      setRunsError(null);
+      if (runsRes.value.length > 0) {
+        setSelectedRunId(runsRes.value[0].id);
       }
-    } catch (err) {
-      console.error(err);
+    } else {
+      setRunsError(errorMessage(runsRes.reason, 'Could not load agent runs.'));
     }
+
+    if (cbRes.status === 'fulfilled') {
+      setCircuitBreakers(cbRes.value);
+      setBreakersError(null);
+    } else {
+      setBreakersError(errorMessage(cbRes.reason, 'Could not load circuit breakers.'));
+    }
+
+    if (spansRes.status === 'fulfilled') {
+      setSpans(spansRes.value);
+    }
+
+    setLoading(false);
+  };
+
+  const retry = () => {
+    setLoading(true);
+    loadAgentOpsData();
   };
 
   const handleTrip = async (agentId: string) => {
+    setActionError(null);
+    setPendingAgentId(agentId);
     try {
       await agentOpsApi.tripCircuitBreaker(agentId, 'Manual operator test trip');
       await loadAgentOpsData();
     } catch (err) {
-      console.error(err);
+      setActionError(`Test trip failed for ${humanize(agentId)}: ${errorMessage(err, 'The request did not complete.')}`);
+    } finally {
+      setPendingAgentId(null);
     }
   };
 
   const handleReset = async (agentId: string) => {
+    setActionError(null);
+    setPendingAgentId(agentId);
     try {
       await agentOpsApi.resetCircuitBreaker(agentId);
       await loadAgentOpsData();
     } catch (err) {
-      console.error(err);
+      setActionError(`Reset failed for ${humanize(agentId)}: ${errorMessage(err, 'The request did not complete.')}`);
+    } finally {
+      setPendingAgentId(null);
     }
   };
 
-  // The thresholds come from the server-side CircuitBreaker config, so the
-  // page always shows the limits that are actually being enforced.
-  const breakerLimits = circuitBreakers[0]?.limits;
+  const trippedCount = circuitBreakers.filter(isTripped).length;
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto">
-      {/* Pillar Header */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center space-x-2 px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 text-xs font-semibold uppercase tracking-wider mb-2">
-            <Activity className="w-3.5 h-3.5" />
-            <span>Pillar 4 · Observability &amp; Reliability</span>
-          </div>
-          <h1 className="text-xl font-bold text-white tracking-tight">AgentOps Observability Suite</h1>
-          <p className="text-xs text-slate-400 max-w-2xl mt-1">
-            Real-time execution telemetry, distributed span tracing, runaway step prevention, and automatic circuit breakers.
-          </p>
-        </div>
+    <PageContainer>
+      <PageHeader
+        eyebrow="Governance"
+        title="AgentOps"
+        description="See each agent's circuit breaker and its recent runs."
+        actions={
+          <AboutPopover title="About AgentOps">
+            <p>
+              Every AI agent runs behind a circuit breaker. If a run goes past its limits, the breaker
+              trips and the agent stops until someone resets it.
+            </p>
+            <p>
+              Limits come from the server's circuit breaker configuration: max steps, max duration, max
+              repeated calls, max retries.
+            </p>
+            <p>
+              "Test trip" opens a breaker on purpose so you can check that the agent stops. Tripping and
+              resetting needs a manager or admin role; other roles see the reason if the server refuses.
+            </p>
+            <p>Runs are recorded each time an incident is analysed. Span traces are collected per run.</p>
+          </AboutPopover>
+        }
+      />
 
-        <div className="flex items-center space-x-3 text-xs bg-slate-950 p-3 rounded-xl border border-slate-800">
-          <Cpu className="w-4 h-4 text-amber-400" />
-          <span>
-            Active Circuit Breakers:{' '}
-            <strong className="text-emerald-400 font-mono">
-              {breakerLimits?.max_steps != null
-                ? `Enforced (${breakerLimits.max_steps} max steps)`
-                : 'Enforced'}
-            </strong>
-          </span>
-        </div>
-      </div>
+      <Section
+        title="Circuit breakers"
+        description={
+          breakersError
+            ? undefined
+            : `${circuitBreakers.length} ${circuitBreakers.length === 1 ? 'agent' : 'agents'} · ${trippedCount} tripped`
+        }
+        bodyClassName="flex flex-col gap-4"
+      >
+        {actionError && (
+          <AlertStrip
+            tone="bad"
+            icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}
+            action={
+              <button type="button" className="btn btn-ghost" onClick={() => setActionError(null)}>
+                Dismiss
+              </button>
+            }
+          >
+            {actionError}
+          </AlertStrip>
+        )}
 
-      {/* Circuit Breaker Control Center */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center space-x-2">
-            <AlertOctagon className="w-4 h-4 text-amber-400" />
-            <h2 className="text-sm font-bold text-white">Circuit Breaker System Controls</h2>
-          </div>
-          <span className="text-xs text-slate-400">Protects against infinite loops &amp; runaway agent calls</span>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {circuitBreakers.length === 0 ? (
-            <div className="col-span-full p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-400 text-center">
-              No circuit breaker controls loaded.
-            </div>
-          ) : (
-            circuitBreakers.map((cb) => {
-            const isTripped = cb.state === 'open' || cb.state === 'tripped';
-            const limits = cb.limits;
-            return (
-              <div
-                key={cb.agent_id}
-                className={`p-4 rounded-xl border text-xs flex flex-col justify-between transition-all ${
-                  isTripped
-                    ? 'bg-red-950/20 border-red-500/40 text-red-300'
-                    : 'bg-slate-950 border-slate-800 text-slate-300'
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="font-bold text-white">{cb.agent_name}</span>
-                    <span
-                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
-                        isTripped
-                          ? 'bg-red-500/20 text-red-400 border-red-500/30'
-                          : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                      }`}
-                    >
-                      {isTripped ? 'TRIPPED' : 'NORMAL'}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-500 font-mono">
-                    Limit: {limits?.max_steps ?? '—'} steps | {limits?.max_duration_seconds ?? '—'}s max | {limits?.max_repeated_calls ?? '—'} repeat calls
-                  </div>
-                  {isTripped && cb.reason && (
-                    <div className="text-[11px] text-red-300 mt-1">{cb.reason}</div>
-                  )}
-                  {isTripped && cb.trip_count > 0 && (
-                    <div className="text-[11px] text-slate-500 font-mono mt-0.5">
-                      Tripped {cb.trip_count}×{cb.tripped_at ? ` · ${new Date(cb.tripped_at).toLocaleString()}` : ''}
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-4 pt-3 border-t border-slate-800 flex justify-end space-x-2">
-                  {isTripped ? (
-                    <button
-                      onClick={() => handleReset(cb.agent_id)}
-                      className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-semibold flex items-center space-x-1"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>Reset</span>
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => handleTrip(cb.agent_id)}
-                      className="px-3 py-1 bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 rounded text-xs font-semibold flex items-center space-x-1 transition-colors"
-                    >
-                      <AlertOctagon className="w-3 h-3" />
-                      <span>Test Trip</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-            })
-          )}
-        </div>
-      </div>
-
-      {/* Agent Execution Runs & Spans */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <div className="flex items-center space-x-2 mb-4">
-          <Layers className="w-4 h-4 text-amber-400" />
-          <h2 className="text-sm font-bold text-white">Execution Telemetry Runs</h2>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-950/60 text-slate-400 uppercase tracking-wider text-[11px] border-b border-slate-800">
-              <tr>
-                <th className="py-2.5 px-4">Run ID</th>
-                <th className="py-2.5 px-4">Incident ID</th>
-                <th className="py-2.5 px-4">Agent</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4">Steps</th>
-                <th className="py-2.5 px-4">Completed At</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800 text-slate-300">
-              {runs.slice(0, 10).map((r) => (
-                <tr key={r.id} className="hover:bg-slate-800/40 font-mono">
-                  <td className="py-2.5 px-4 font-bold text-slate-200">{r.id}</td>
-                  <td className="py-2.5 px-4 text-emerald-400">{r.incident_id}</td>
-                  <td className="py-2.5 px-4 text-slate-300 capitalize">{r.agent_id.replace('_', ' ')}</td>
-                  <td className="py-2.5 px-4">
-                    <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                      {r.status}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-4">{r.step_count}</td>
-                  <td className="py-2.5 px-4 text-slate-400">{r.completed_at ? new Date(r.completed_at).toLocaleTimeString() : 'In progress'}</td>
+        {loading && circuitBreakers.length === 0 && !breakersError ? (
+          <LoadingState label="Loading circuit breakers…" />
+        ) : breakersError ? (
+          <ErrorState
+            title="Could not load circuit breakers"
+            reason={breakersError}
+            action={
+              <button type="button" className="btn btn-secondary" onClick={retry}>
+                Try again
+              </button>
+            }
+          />
+        ) : circuitBreakers.length === 0 ? (
+          <EmptyState
+            title="No agents registered"
+            description="The server returned no circuit breakers, so no agents are registered yet. Agents appear here once the backend has started its agent workflow."
+            action={
+              <button type="button" className="btn btn-secondary" onClick={retry}>
+                Reload
+              </button>
+            }
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="data-table data-table-roomy min-w-[760px]">
+              <thead>
+                <tr>
+                  <th>Agent</th>
+                  <th>State</th>
+                  <th>Details</th>
+                  <th>Limits</th>
+                  <th style={{ textAlign: 'right' }}>Action</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+              </thead>
+              <tbody>
+                {circuitBreakers.map((cb) => {
+                  const tripped = isTripped(cb);
+                  const state = breakerState(cb);
+                  const busy = pendingAgentId === cb.agent_id;
+                  return (
+                    <tr
+                      key={cb.agent_id}
+                      style={
+                        tripped
+                          ? {
+                              // Inline so the shared .data-table row hover rule cannot hide the tint.
+                              backgroundColor: 'var(--color-status-bad-soft)',
+                            }
+                          : undefined
+                      }
+                    >
+                      <td
+                        style={
+                          tripped
+                            ? { boxShadow: 'inset 3px 0 0 var(--color-status-bad)' } /* red bar on the row's left edge */
+                            : undefined
+                        }
+                      >
+                        <div className="text-base font-semibold text-ink">{cb.agent_name || humanize(cb.agent_id)}</div>
+                        <div className="font-mono text-sm text-ink-faint">{cb.agent_id}</div>
+                      </td>
+                      <td>
+                        <StatusPill tone={state.tone} label={state.label} />
+                      </td>
+                      <td className="max-w-[320px]">
+                        {tripped ? (
+                          <div className="flex flex-col gap-1">
+                            <span className="text-sm font-medium text-status-bad">
+                              {cb.reason ? cb.reason : 'No reason recorded'}
+                            </span>
+                            <span className="text-sm text-ink-muted">
+                              Tripped {cb.trip_count} {cb.trip_count === 1 ? 'time' : 'times'}
+                              {cb.tripped_at ? ` · ${formatDateTime(cb.tripped_at)}` : ''}
+                            </span>
+                          </div>
+                        ) : cb.trip_count > 0 ? (
+                          <span className="text-sm text-ink-muted">
+                            Tripped {cb.trip_count} {cb.trip_count === 1 ? 'time' : 'times'} before
+                          </span>
+                        ) : (
+                          <span className="text-sm text-ink-faint">Never tripped</span>
+                        )}
+                      </td>
+                      <td>
+                        <span className="text-sm text-ink-muted">{limitsText(cb.limits)}</span>
+                      </td>
+                      <td className="text-right">
+                        {tripped ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary gap-2"
+                            onClick={() => handleReset(cb.agent_id)}
+                            disabled={busy}
+                          >
+                            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                            <span>{busy ? 'Resetting…' : 'Reset'}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => handleTrip(cb.agent_id)}
+                            disabled={busy}
+                          >
+                            {busy ? 'Tripping…' : 'Test trip'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Section>
+
+      <Section
+        title="Recent runs"
+        description={runsError || runs.length === 0 ? undefined : `Latest ${runs.length} ${runs.length === 1 ? 'run' : 'runs'}`}
+      >
+        {loading && runs.length === 0 && !runsError ? (
+          <LoadingState label="Loading runs…" />
+        ) : runsError ? (
+          <ErrorState
+            title="Could not load agent runs"
+            reason={runsError}
+            action={
+              <button type="button" className="btn btn-secondary" onClick={retry}>
+                Try again
+              </button>
+            }
+          />
+        ) : runs.length === 0 ? (
+          <EmptyState
+            title="No agent runs yet"
+            description="Runs are recorded when an incident is analysed. Open an incident and run the analysis."
+            action={
+              <Link to="/incidents" className="btn btn-secondary">
+                Go to incidents
+              </Link>
+            }
+          />
+        ) : (
+          <div className="table-scroll max-h-[560px]">
+            <table className="data-table data-table-roomy min-w-[760px]">
+              <thead>
+                <tr>
+                  <th>Run ID</th>
+                  <th>Incident</th>
+                  <th>Agent</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: 'right' }}>Steps</th>
+                  <th>Completed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((r) => (
+                  <tr key={r.id}>
+                    <td className="font-mono text-sm text-ink">{r.id}</td>
+                    <td>
+                      {r.incident_id ? (
+                        <Link to={`/incidents/${r.incident_id}`} className="link font-mono text-sm">
+                          {r.incident_id}
+                        </Link>
+                      ) : (
+                        <span className="text-ink-faint">—</span>
+                      )}
+                    </td>
+                    <td className="text-sm text-ink">{humanize(r.agent_id)}</td>
+                    <td>
+                      <StatusPill tone={runStatusTone(r.status)} label={humanize(r.status)} />
+                    </td>
+                    <td className="text-right font-mono text-sm tabular-nums">{r.step_count}</td>
+                    <td className="whitespace-nowrap text-sm text-ink-muted">
+                      {r.completed_at ? formatDateTime(r.completed_at) : 'In progress'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Section>
+    </PageContainer>
   );
 };

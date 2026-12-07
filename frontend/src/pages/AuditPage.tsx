@@ -1,192 +1,410 @@
-import React, { useState, useEffect } from 'react';
-import {
-  Lock,
-  ShieldCheck,
-  ShieldAlert,
-  CheckCircle,
-  Clock,
-  Eye,
-  RefreshCw,
-  X,
-  FileCode
-} from 'lucide-react';
-import { auditApi } from '../services/api';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Eye, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { auditApi, usersApi } from '../services/api';
 import { AuditEvent } from '../types';
+import { useAuth } from '../context/AuthContext';
+import {
+  PageContainer,
+  PageHeader,
+  Section,
+  LoadingState,
+  EmptyState,
+  ErrorState,
+  AboutPopover,
+  Modal,
+  CopyButton,
+  AlertStrip,
+} from '../components/ui';
+import { humanize, formatDateTime, shortHash, errorMessage } from '../lib/format';
+
+/* ---------------------------------------------------------------------------
+ * Types local to this page.
+ * ------------------------------------------------------------------------- */
+
+interface ChainVerification {
+  verified: boolean;
+  events_checked: number;
+  first_invalid_event?: string | number | null;
+  tampering_detected?: boolean;
+  algorithm?: string;
+  message?: string;
+}
+
+interface DirectoryUser {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+}
+
+interface ActorDisplay {
+  name: string;
+  /** Secondary line: role, or the short id when the name is unknown. */
+  detail?: string;
+  /** Full id shown on hover when only a short id is visible. */
+  detailTitle?: string;
+  detailMono?: boolean;
+}
+
+const UUID_LIKE = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
+
+/* ---------------------------------------------------------------------------
+ * Small presentational helpers.
+ * ------------------------------------------------------------------------- */
+
+const HashCell: React.FC<{ value: string; label: string }> = ({ value, label }) => (
+  <div className="flex items-center gap-1">
+    <span className="font-mono text-sm text-ink-muted" title={value}>
+      {shortHash(value, 10)}
+    </span>
+    {value && <CopyButton value={value} label={`Copy ${label}`} />}
+  </div>
+);
+
+const DetailRow: React.FC<{ term: string; children: React.ReactNode }> = ({ term, children }) => (
+  <div className="grid grid-cols-1 gap-1 py-3 sm:grid-cols-[140px_minmax(0,1fr)] sm:gap-4">
+    <dt className="text-sm font-medium text-ink-faint">{term}</dt>
+    <dd className="min-w-0 text-sm text-ink">{children}</dd>
+  </div>
+);
+
+/* ---------------------------------------------------------------------------
+ * Page.
+ * ------------------------------------------------------------------------- */
 
 export const AuditPage: React.FC = () => {
+  const { user } = useAuth();
+
   const [events, setEvents] = useState<AuditEvent[]>([]);
-  const [verificationResult, setVerificationResult] = useState<any>(null);
+  const [directory, setDirectory] = useState<DirectoryUser[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [verificationResult, setVerificationResult] = useState<ChainVerification | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+
   const [selectedEvent, setSelectedEvent] = useState<AuditEvent | null>(null);
+
+  const loadAuditEvents = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    const [eventsRes, usersRes] = await Promise.allSettled([
+      auditApi.listEvents(50),
+      usersApi.list(),
+    ]);
+    if (eventsRes.status === 'fulfilled') {
+      setEvents(Array.isArray(eventsRes.value) ? eventsRes.value : []);
+    } else {
+      setLoadError(errorMessage(eventsRes.reason, 'Could not load audit events.'));
+    }
+    // The user directory only improves actor names; fall back silently if it fails.
+    if (usersRes.status === 'fulfilled' && Array.isArray(usersRes.value)) {
+      setDirectory(usersRes.value);
+    }
+    setIsLoading(false);
+  }, []);
 
   useEffect(() => {
     loadAuditEvents();
-  }, []);
-
-  const loadAuditEvents = async () => {
-    try {
-      const data = await auditApi.listEvents(50);
-      setEvents(data);
-    } catch (err) {
-      console.error(err);
-    }
-  };
+  }, [loadAuditEvents]);
 
   const handleVerifyChain = async () => {
     setIsVerifying(true);
+    setVerifyError(null);
     try {
       const res = await auditApi.verifyChain();
       setVerificationResult(res);
     } catch (err) {
-      console.error(err);
+      setVerificationResult(null);
+      setVerifyError(errorMessage(err, 'Could not verify the audit chain.'));
     } finally {
       setIsVerifying(false);
     }
   };
 
-  return (
-    <div className="space-y-6 max-w-6xl mx-auto">
-      {/* Header */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center space-x-2 px-2.5 py-0.5 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/20 text-xs font-semibold uppercase tracking-wider mb-2">
-            <Lock className="w-3.5 h-3.5" />
-            <span>Cryptographic Governance Ledger</span>
-          </div>
-          <h1 className="text-xl font-bold text-white tracking-tight">Tamper-Evident SHA-256 Audit Trail</h1>
-          <p className="text-xs text-slate-400 max-w-2xl mt-1">
-            Every security alert, operational recommendation, and human authorization is permanently recorded in a SHA-256 hash-chained immutable sequence: <code className="text-purple-300 font-mono">H[i] = SHA256(H[i-1] || CanonicalJSON(Event[i]))</code>.
-          </p>
-        </div>
+  const usersById = useMemo(() => {
+    const map = new Map<string, DirectoryUser>();
+    directory.forEach((u) => map.set(u.id, u));
+    return map;
+  }, [directory]);
 
-        <button
-          onClick={handleVerifyChain}
-          disabled={isVerifying}
-          className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center space-x-2 transition-all shadow-lg shadow-purple-900/30 shrink-0"
-        >
-          {isVerifying ? (
-            <RefreshCw className="w-4 h-4 animate-spin" />
-          ) : (
-            <ShieldCheck className="w-4 h-4" />
-          )}
-          <span>Verify Cryptographic Chain</span>
-        </button>
-      </div>
+  const describeActor = useCallback(
+    (actor: string): ActorDisplay => {
+      if (!actor) return { name: 'Unknown' };
+      const known = usersById.get(actor);
+      if (known) return { name: known.full_name || known.email, detail: humanize(known.role) };
+      if (user && actor === user.id) return { name: user.full_name, detail: humanize(user.role) };
+      if (!UUID_LIKE.test(actor)) return { name: humanize(actor) };
+      return {
+        name: 'Unknown user',
+        detail: shortHash(actor, 8),
+        detailTitle: actor,
+        detailMono: true,
+      };
+    },
+    [usersById, user],
+  );
 
-      {/* Verification Result Banner */}
-      {verificationResult && (
-        <div
-          className={`p-4 rounded-2xl border text-xs flex items-center justify-between transition-all ${
-            verificationResult.verified
-              ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
-              : 'bg-red-950/30 border-red-500/40 text-red-200'
-          }`}
-        >
-          <div className="flex items-center space-x-3">
-            {verificationResult.verified ? (
-              <CheckCircle className="w-6 h-6 text-emerald-400 shrink-0" />
-            ) : (
-              <ShieldAlert className="w-6 h-6 text-red-400 shrink-0" />
-            )}
-            <div>
-              <div className="font-bold text-sm text-white">
-                {verificationResult.verified
-                  ? 'Cryptographic Audit Chain Intact & Verified'
-                  : 'Audit Chain Tampering Detected!'}
-              </div>
-              <div className="text-[11px] text-slate-300 mt-0.5">
-                Checked <strong>{verificationResult.events_checked}</strong> event(s) from genesis block to current head. Zero tampering detected.
-              </div>
-            </div>
-          </div>
+  /* ----- Verification strip ------------------------------------------------ */
 
-          <div className="text-right font-mono text-[11px]">
-            <span className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-slate-300 font-bold uppercase">
-              {verificationResult.algorithm}
-            </span>
-          </div>
-        </div>
+  const verifyButton = (
+    <button
+      type="button"
+      onClick={handleVerifyChain}
+      disabled={isVerifying}
+      className="btn btn-primary gap-2"
+    >
+      {isVerifying ? (
+        <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+      ) : (
+        <ShieldCheck className="h-4 w-4" aria-hidden="true" />
       )}
+      <span>{isVerifying ? 'Verifying…' : 'Verify chain'}</span>
+    </button>
+  );
 
-      {/* Audit Events Log Table */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <h2 className="text-sm font-bold text-white mb-4">Immutable Event Sequence</h2>
+  let strip: React.ReactNode;
+  if (verifyError) {
+    strip = (
+      <AlertStrip tone="bad" icon={<ShieldAlert className="h-5 w-5" />} action={verifyButton}>
+        <span className="font-semibold">Verification could not run.</span>{' '}
+        <span className="text-ink-muted">{verifyError}</span>
+      </AlertStrip>
+    );
+  } else if (!verificationResult) {
+    strip = (
+      <AlertStrip tone="neutral" icon={<ShieldCheck className="h-5 w-5" />} action={verifyButton}>
+        <span className="font-semibold">Chain not verified in this session.</span>{' '}
+        <span className="text-ink-muted">
+          Verify to recompute every hash from the first event to the latest.
+        </span>
+      </AlertStrip>
+    );
+  } else if (verificationResult.verified) {
+    strip = (
+      <AlertStrip tone="good" icon={<ShieldCheck className="h-5 w-5" />} action={verifyButton}>
+        <span className="font-semibold">Chain intact</span>
+        <span className="text-ink-muted">
+          {' '}
+          — {verificationResult.events_checked} event
+          {verificationResult.events_checked === 1 ? '' : 's'} checked from the first event to the
+          latest.
+          {verificationResult.algorithm && <> Algorithm: {verificationResult.algorithm}.</>}
+        </span>
+      </AlertStrip>
+    );
+  } else {
+    const firstInvalid = verificationResult.first_invalid_event;
+    const hasFirstInvalid = firstInvalid !== null && firstInvalid !== undefined && firstInvalid !== '';
+    strip = (
+      <AlertStrip tone="bad" icon={<ShieldAlert className="h-5 w-5" />} action={verifyButton}>
+        <span className="font-semibold">Tampering detected</span>
+        <span className="text-ink-muted">
+          {hasFirstInvalid ? (
+            <>
+              {' '}
+              — first invalid event: <span className="font-mono text-ink">{String(firstInvalid)}</span>.
+            </>
+          ) : (
+            <> — the server did not report which event failed.</>
+          )}{' '}
+          {verificationResult.events_checked} event
+          {verificationResult.events_checked === 1 ? '' : 's'} in the chain.
+          {verificationResult.algorithm && <> Algorithm: {verificationResult.algorithm}.</>}
+        </span>
+      </AlertStrip>
+    );
+  }
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs font-mono">
-            <thead className="bg-slate-950/60 text-slate-400 uppercase tracking-wider text-[11px] border-b border-slate-800">
-              <tr>
-                <th className="py-2.5 px-4 font-sans">Timestamp</th>
-                <th className="py-2.5 px-4 font-sans">Actor</th>
-                <th className="py-2.5 px-4 font-sans">Event Type</th>
-                <th className="py-2.5 px-4 font-sans">Previous Hash (H[i-1])</th>
-                <th className="py-2.5 px-4 font-sans">Event Hash (H[i])</th>
-                <th className="py-2.5 px-4 text-right font-sans">Payload</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800 text-slate-300">
-              {events.map((e, idx) => (
-                <tr key={e.id} className="hover:bg-slate-800/40 transition-colors">
-                  <td className="py-2.5 px-4 text-slate-400 whitespace-nowrap">
-                    {e.created_at ? new Date(e.created_at).toLocaleTimeString() : 'N/A'}
+  /* ----- Events section body ---------------------------------------------- */
+
+  let eventsBody: React.ReactNode;
+  if (isLoading) {
+    eventsBody = <LoadingState label="Loading audit events…" />;
+  } else if (loadError) {
+    eventsBody = (
+      <ErrorState
+        title="Could not load audit events"
+        reason={loadError}
+        action={
+          <button type="button" className="btn btn-secondary" onClick={loadAuditEvents}>
+            Try again
+          </button>
+        }
+      />
+    );
+  } else if (events.length === 0) {
+    eventsBody = (
+      <EmptyState
+        title="No audit events yet"
+        description="Events are written when someone inspects a prompt in SecureAI, records a decision in Approvals, or changes a circuit breaker."
+        action={
+          <button type="button" className="btn btn-secondary gap-2" onClick={loadAuditEvents}>
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            <span>Refresh</span>
+          </button>
+        }
+      />
+    );
+  } else {
+    eventsBody = (
+      <div className="table-scroll max-h-[calc(100vh-320px)] min-h-[360px]">
+        <table className="data-table data-table-roomy min-w-[900px]">
+          <thead>
+            <tr>
+              <th scope="col">Date and time</th>
+              <th scope="col">Actor</th>
+              <th scope="col">Event type</th>
+              <th scope="col">Previous hash</th>
+              <th scope="col">Event hash</th>
+              <th scope="col" className="text-right">
+                <span className="sr-only">Payload</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.map((e) => {
+              const actor = describeActor(e.actor);
+              return (
+                <tr key={e.id}>
+                  <td className="whitespace-nowrap text-sm text-ink-muted">
+                    {formatDateTime(e.created_at)}
                   </td>
-                  <td className="py-2.5 px-4 text-slate-200 truncate max-w-[120px]" title={e.actor}>
-                    {e.actor.slice(0, 8)}...
+                  <td className="max-w-[220px]">
+                    <div className="truncate font-medium text-ink" title={e.actor}>
+                      {actor.name}
+                    </div>
+                    {actor.detail && (
+                      <div
+                        className={`truncate text-sm text-ink-faint ${actor.detailMono ? 'font-mono' : ''}`}
+                        title={actor.detailTitle}
+                      >
+                        {actor.detail}
+                      </div>
+                    )}
                   </td>
-                  <td className="py-2.5 px-4 font-sans text-emerald-400 whitespace-nowrap">
-                    {e.event_type}
+                  <td className="max-w-[280px]">
+                    <div className="font-medium text-ink">{humanize(e.event_type)}</div>
+                    {(e.entity_type || e.entity_id) && (
+                      <div className="truncate text-sm text-ink-faint" title={e.entity_id}>
+                        {humanize(e.entity_type)}{' '}
+                        {e.entity_id && <span className="font-mono">{shortHash(e.entity_id, 12)}</span>}
+                      </div>
+                    )}
                   </td>
-                  <td className="py-2.5 px-4 text-slate-500 truncate max-w-[120px]" title={e.previous_hash}>
-                    {e.previous_hash.slice(0, 10)}...
+                  <td>
+                    <HashCell value={e.previous_hash} label="previous hash" />
                   </td>
-                  <td className="py-2.5 px-4 text-purple-400 font-bold truncate max-w-[120px]" title={e.event_hash}>
-                    {e.event_hash.slice(0, 10)}...
+                  <td>
+                    <HashCell value={e.event_hash} label="event hash" />
                   </td>
-                  <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                  <td className="text-right">
                     <button
+                      type="button"
                       onClick={() => setSelectedEvent(e)}
-                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[11px] font-sans transition-colors inline-flex items-center space-x-1"
+                      className="btn btn-secondary gap-2"
                     >
-                      <Eye className="w-3 h-3" />
+                      <Eye className="h-4 w-4" aria-hidden="true" />
                       <span>Inspect</span>
                     </button>
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
+    );
+  }
 
-      {/* Payload Modal */}
-      {selectedEvent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
-            <button
-              onClick={() => setSelectedEvent(null)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white"
-            >
-              <X className="w-5 h-5" />
-            </button>
+  const selectedActor = selectedEvent ? describeActor(selectedEvent.actor) : null;
 
-            <div className="flex items-center space-x-2 mb-2">
-              <FileCode className="w-4 h-4 text-purple-400" />
-              <h3 className="text-sm font-bold text-white">Audited Event Payload</h3>
-            </div>
-            <div className="text-[11px] text-slate-400 font-mono mb-4">
-              ID: {selectedEvent.id} · Type: {selectedEvent.event_type}
-            </div>
+  return (
+    <PageContainer>
+      <PageHeader
+        eyebrow="Governance"
+        title="Audit trail"
+        description="Every security alert, recommendation and human decision, linked by hash so changes can be detected."
+        actions={
+          <AboutPopover title="How the audit trail works">
+            <p>
+              Each event's hash is computed from the previous event's hash and the event itself, so
+              editing or deleting any past event breaks every hash after it.
+            </p>
+            <pre className="panel-flat overflow-x-auto px-3 py-2 font-mono text-sm text-ink">
+              H[i] = SHA256(H[i-1] || CanonicalJSON(Event[i]))
+            </pre>
+            <p>Algorithm: SHA-256. The first event links to a hash of all zeros.</p>
+            <p>
+              This page shows the latest 50 events. Verifying the chain checks every stored event,
+              not only the ones listed here.
+            </p>
+          </AboutPopover>
+        }
+      />
 
-            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 max-h-72 overflow-y-auto font-mono text-[11px] text-purple-300">
-              <pre>{JSON.stringify(selectedEvent.payload, null, 2)}</pre>
-            </div>
+      {strip}
 
-            <div className="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-500 font-mono">
-              SHA-256 Hash: {selectedEvent.event_hash}
-            </div>
-          </div>
-        </div>
+      <Section
+        title="Events"
+        description={
+          !isLoading && !loadError && events.length > 0
+            ? `Latest ${events.length} event${events.length === 1 ? '' : 's'}, newest first`
+            : 'Newest first'
+        }
+      >
+        {eventsBody}
+      </Section>
+
+      {selectedEvent && selectedActor && (
+        <Modal
+          title="Event details"
+          description={humanize(selectedEvent.event_type)}
+          onClose={() => setSelectedEvent(null)}
+          width="max-w-2xl"
+        >
+          <dl className="divide-y divide-line">
+            <DetailRow term="Event ID">
+              <span className="break-all font-mono">{selectedEvent.id}</span>
+            </DetailRow>
+            <DetailRow term="Date and time">{formatDateTime(selectedEvent.created_at)}</DetailRow>
+            <DetailRow term="Actor">
+              <div>{selectedActor.name}</div>
+              <div className="break-all font-mono text-ink-faint">{selectedEvent.actor}</div>
+            </DetailRow>
+            <DetailRow term="Entity">
+              {humanize(selectedEvent.entity_type) || '—'}{' '}
+              {selectedEvent.entity_id && (
+                <span className="break-all font-mono text-ink-muted">{selectedEvent.entity_id}</span>
+              )}
+            </DetailRow>
+            <DetailRow term="Previous hash">
+              <div className="flex items-start gap-1">
+                <span className="break-all font-mono text-ink-muted">
+                  {selectedEvent.previous_hash || '—'}
+                </span>
+                {selectedEvent.previous_hash && (
+                  <CopyButton value={selectedEvent.previous_hash} label="Copy previous hash" />
+                )}
+              </div>
+            </DetailRow>
+            <DetailRow term="Event hash">
+              <div className="flex items-start gap-1">
+                <span className="break-all font-mono text-ink">{selectedEvent.event_hash || '—'}</span>
+                {selectedEvent.event_hash && (
+                  <CopyButton value={selectedEvent.event_hash} label="Copy event hash" />
+                )}
+              </div>
+            </DetailRow>
+          </dl>
+
+          <h3 className="section-title mb-2 mt-5">Payload</h3>
+          <pre className="panel-flat max-h-80 overflow-auto p-4 font-mono text-sm text-ink-muted">
+            {JSON.stringify(selectedEvent.payload ?? {}, null, 2)}
+          </pre>
+        </Modal>
       )}
-    </div>
+    </PageContainer>
   );
 };

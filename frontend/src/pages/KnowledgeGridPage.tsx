@@ -1,262 +1,483 @@
-import React, { useState, useEffect } from 'react';
-import {
-  BookOpen,
-  Search,
-  FileText,
-  AlertCircle,
-  AlertTriangle,
-  Network,
-  CheckCircle,
-  ExternalLink,
-  HelpCircle,
-  Sparkles
-} from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, FileText, Search } from 'lucide-react';
 import { knowledgeApi } from '../services/api';
+import {
+  AboutPopover,
+  AlertStrip,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  PageContainer,
+  PageHeader,
+  Section,
+  StatusPill,
+  type StatusTone,
+} from '../components/ui';
+import { errorMessage, humanize, severityTone } from '../lib/format';
+
+/* ---------------------------------------------------------------------------
+ * Shapes returned by the knowledge endpoints (only the fields this page reads).
+ * ------------------------------------------------------------------------- */
+
+interface GuidelineDoc {
+  id: string;
+  title: string;
+  file_type?: string | null;
+  version?: number | string | null;
+  status?: string | null;
+  visibility?: string | null;
+}
+
+interface Contradiction {
+  asset_id?: string;
+  entity?: string;
+  severity?: string | null;
+  explanation?: string;
+  source_a?: string;
+  source_b?: string;
+}
+
+interface QueryResult {
+  answer?: string;
+  abstained?: boolean;
+  is_mock?: boolean;
+  provider_failure_reason?: string | null;
+  citations?: string[];
+}
+
+interface GraphData {
+  nodes?: unknown[];
+  edges?: unknown[];
+}
+
+type Loadable<T> = { status: 'loading' } | { status: 'error'; reason: string } | { status: 'ok'; data: T };
 
 const sampleQuestions = [
   'What is the water depth threshold for immediate road closure?',
   'What is the mandated response time for bridge inspection after flood warning?',
-  'বন্যা পরিস্থিতিতে কালভার্ট পরিদর্শনের নিয়ম কী?',
+  'বন্যা পরিস্থিতিতে কালভার্ট পরিদর্শনের নিয়ম কী?',
   'What is the current price of gold in Bangladesh?', // Abstention test
 ];
 
+const BANGLA_RE = /[ঀ-৿]/;
+const isBangla = (text: string) => BANGLA_RE.test(text);
+
+function docStatusTone(status: string | null | undefined): StatusTone {
+  switch ((status ?? '').toLowerCase()) {
+    case 'indexed':
+      return 'good';
+    case 'indexing':
+    case 'pending':
+      return 'warn';
+    case 'failed':
+      return 'bad';
+    default:
+      return 'neutral';
+  }
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/* ---------------------------------------------------------------------------
+ * Page
+ * ------------------------------------------------------------------------- */
+
 export const KnowledgeGridPage: React.FC = () => {
   const [query, setQuery] = useState('');
-  const [queryResult, setQueryResult] = useState<any>(null);
+  const [lastAsked, setLastAsked] = useState('');
+  const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
+  const [queryError, setQueryError] = useState<string | null>(null);
   const [isSearching, setIsSearching] = useState(false);
-  const [documents, setDocuments] = useState<any[]>([]);
-  const [contradictions, setContradictions] = useState<any[]>([]);
-  const [graphData, setGraphData] = useState<any>(null);
+
+  const [documents, setDocuments] = useState<Loadable<GuidelineDoc[]>>({ status: 'loading' });
+  const [contradictions, setContradictions] = useState<Loadable<Contradiction[]>>({ status: 'loading' });
+  const [graph, setGraph] = useState<Loadable<GraphData>>({ status: 'loading' });
+
+  const loadKnowledgeData = useCallback(async () => {
+    setDocuments({ status: 'loading' });
+    setContradictions({ status: 'loading' });
+    setGraph({ status: 'loading' });
+
+    const [docs, contr, g] = await Promise.allSettled([
+      knowledgeApi.listDocuments(),
+      knowledgeApi.getContradictions(),
+      knowledgeApi.getGraph(),
+    ]);
+
+    setDocuments(
+      docs.status === 'fulfilled'
+        ? { status: 'ok', data: Array.isArray(docs.value) ? docs.value : [] }
+        : { status: 'error', reason: errorMessage(docs.reason, 'Could not load the guideline list.') },
+    );
+    setContradictions(
+      contr.status === 'fulfilled'
+        ? { status: 'ok', data: Array.isArray(contr.value) ? contr.value : [] }
+        : { status: 'error', reason: errorMessage(contr.reason, 'Could not run the contradiction check.') },
+    );
+    setGraph(
+      g.status === 'fulfilled'
+        ? { status: 'ok', data: (g.value ?? {}) as GraphData }
+        : { status: 'error', reason: errorMessage(g.reason, 'Could not load the knowledge graph.') },
+    );
+  }, []);
 
   useEffect(() => {
     loadKnowledgeData();
-  }, []);
-
-  const loadKnowledgeData = async () => {
-    try {
-      const [docs, contr, g] = await Promise.all([
-        knowledgeApi.listDocuments(),
-        knowledgeApi.getContradictions(),
-        knowledgeApi.getGraph(),
-      ]);
-      setDocuments(docs);
-      setContradictions(contr);
-      setGraphData(g);
-    } catch (err) {
-      console.error(err);
-    }
-  };
+  }, [loadKnowledgeData]);
 
   const handleSearch = async (textToSearch?: string) => {
     const q = textToSearch !== undefined ? textToSearch : query;
-    if (!q.trim()) return;
+    if (!q.trim() || isSearching) return;
     setIsSearching(true);
     setQueryResult(null);
+    setQueryError(null);
+    setLastAsked(q);
 
     try {
       const res = await knowledgeApi.query(q, 4);
       setQueryResult(res);
     } catch (err) {
-      console.error(err);
+      setQueryError(errorMessage(err, 'The knowledge service did not return an answer.'));
     } finally {
       setIsSearching(false);
     }
   };
 
+  const docCount = documents.status === 'ok' ? documents.data.length : null;
+  const citations = queryResult?.citations ?? [];
+
+  const retryButton = (
+    <button type="button" className="btn btn-secondary" onClick={loadKnowledgeData}>
+      Try again
+    </button>
+  );
+
   return (
-    <div className="space-y-6 max-w-6xl mx-auto">
-      {/* Pillar Header */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center space-x-2 px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 text-xs font-semibold uppercase tracking-wider mb-2">
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>Pillar 2 · Grounded Knowledge</span>
-          </div>
-          <h1 className="text-xl font-bold text-white tracking-tight">Knowledge Grid &amp; RAG Explorer</h1>
-          <p className="text-xs text-slate-400 max-w-2xl mt-1">
-            Semantic vector retrieval over operational guidelines and engineering SOPs, with strict page citations and cross-document contradiction detection.
-          </p>
-        </div>
+    <PageContainer>
+      <PageHeader
+        eyebrow="Intelligence"
+        title="Knowledge Grid"
+        description="Ask the operational guidelines a question and get an answer with page citations."
+        actions={
+          <AboutPopover title="How answers are produced">
+            <p>
+              Your question is matched against passages from the ingested operational guidelines and
+              engineering procedures. The answer is written only from the passages that were found, and
+              every answer cites the document and page it came from.
+            </p>
+            <p>
+              If the guidelines do not contain the answer, the system says so instead of guessing.
+            </p>
+            <p>
+              <strong className="text-ink">Demo mode</strong> means no live language model is configured,
+              so the answer is extracted directly from the matching excerpts.
+            </p>
+            <p>
+              The contradiction check compares statements about the same asset or rule across
+              documents and flags ones that disagree.
+            </p>
+            <div className="panel-flat px-4 py-3 text-sm">
+              <div className="font-semibold text-ink">Corpus</div>
+              <div className="mt-1">
+                Guidelines: {docCount === null ? 'not loaded' : docCount}
+              </div>
+              <div>
+                Knowledge graph:{' '}
+                {graph.status === 'ok'
+                  ? `${plural(graph.data.nodes?.length ?? 0, 'node')}, ${plural(graph.data.edges?.length ?? 0, 'link')}`
+                  : graph.status === 'loading'
+                    ? 'loading…'
+                    : `not available (${graph.reason})`}
+              </div>
+            </div>
+          </AboutPopover>
+        }
+      />
 
-        <div className="flex items-center space-x-2 text-xs text-slate-400 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
-          <Sparkles className="w-4 h-4 text-blue-400" />
-          <span>
-            Corpus:{' '}
-            <strong className="text-blue-400 font-mono">
-              {documents.length} document{documents.length === 1 ? '' : 's'}
-            </strong>
-            {contradictions.length > 0 && (
-              <> · <strong className="text-amber-400 font-mono">{contradictions.length} contradiction{contradictions.length === 1 ? '' : 's'}</strong> detected</>
-            )}
-          </span>
-        </div>
-      </div>
-
-      {/* Interactive Grounded RAG Query Lab */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <h2 className="text-sm font-bold text-white mb-3">Interactive Grounded RAG Query Lab</h2>
-
-        {/* Sample queries */}
-        <div className="mb-4">
-          <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-            Try Sample Queries:
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {sampleQuestions.map((q, i) => (
-              <button
-                key={i}
-                type="button"
-                onClick={() => {
-                  setQuery(q);
-                  handleSearch(q);
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors text-left"
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Search Input */}
-        <div className="relative">
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-            placeholder="Ask anything about Bangladesh flood protocols, road maintenance, or culvert SOPs..."
-            className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-4 pr-24 py-3 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono"
-          />
-          <button
-            onClick={() => handleSearch()}
-            disabled={isSearching || !query.trim()}
-            className="absolute right-2 top-1/2 -translate-y-1/2 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors"
+      {/* ------------------------------------------------------------------ */}
+      {/* Ask a question + answer                                           */}
+      {/* ------------------------------------------------------------------ */}
+      <Section
+        title="Ask a question"
+        description="Questions can be in English or Bangla. Press Enter to ask."
+      >
+        <div className="flex max-w-4xl flex-col gap-6">
+          <form
+            className="flex flex-col gap-3 sm:flex-row sm:items-stretch"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSearch();
+            }}
           >
-            {isSearching ? (
-              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-            ) : (
-              <Search className="w-3.5 h-3.5" />
-            )}
-            <span>Query</span>
-          </button>
-        </div>
+            <label htmlFor="kg-question" className="sr-only">
+              Your question
+            </label>
+            <div className="relative min-w-0 flex-1">
+              <Search
+                className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-ink-faint"
+                aria-hidden="true"
+              />
+              <input
+                id="kg-question"
+                type="text"
+                value={query}
+                lang={isBangla(query) ? 'bn' : undefined}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="For example: when must a flooded road be closed?"
+                className={`field min-h-[56px] pl-12 text-lg ${isBangla(query) ? 'font-bangla' : ''}`}
+                style={{ fontSize: 'var(--text-lg)' }}
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isSearching || !query.trim()}
+              className="btn btn-primary min-h-[56px] whitespace-nowrap px-8"
+            >
+              {isSearching ? (
+                <>
+                  <span
+                    className="h-4 w-4 animate-spin rounded-full border-2 border-accent-ink border-t-transparent"
+                    aria-hidden="true"
+                  />
+                  <span>Asking…</span>
+                </>
+              ) : (
+                <span>Ask</span>
+              )}
+            </button>
+          </form>
 
-        {/* Query Result Card */}
-        {queryResult && (
-          <div className="mt-5 p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <span className="font-semibold text-slate-200">Synthesized Grounded Answer:</span>
-              <div className="flex items-center gap-2">
-                {queryResult.is_mock && (
-                  <span className="text-[11px] px-2 py-0.5 rounded font-mono bg-purple-500/10 text-purple-300 border border-purple-500/20">
-                    DEMO MODE — answer extracted from excerpts
-                  </span>
+          <div>
+            <div className="field-label">Try a sample question</div>
+            <div className="flex flex-wrap gap-2">
+              {sampleQuestions.map((q) => {
+                const bn = isBangla(q);
+                return (
+                  <button
+                    key={q}
+                    type="button"
+                    disabled={isSearching}
+                    onClick={() => {
+                      setQuery(q);
+                      handleSearch(q);
+                    }}
+                    lang={bn ? 'bn' : undefined}
+                    className={`btn btn-secondary h-auto whitespace-normal py-2 text-left text-sm font-normal ${bn ? 'font-bangla' : ''}`}
+                  >
+                    {q}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Answer area */}
+          <div aria-live="polite">
+            {isSearching && (
+              <div className="panel-flat">
+                <LoadingState label="Searching the guidelines…" />
+              </div>
+            )}
+
+            {!isSearching && queryError && (
+              <ErrorState
+                title="Could not get an answer"
+                reason={queryError}
+                action={
+                  <button type="button" className="btn btn-secondary" onClick={() => handleSearch(lastAsked)}>
+                    Try again
+                  </button>
+                }
+              />
+            )}
+
+            {!isSearching && !queryError && queryResult && (
+              <div className="flex flex-col gap-4">
+                {queryResult.provider_failure_reason && (
+                  <AlertStrip tone="warn" icon={<AlertTriangle className="h-5 w-5" aria-hidden="true" />}>
+                    <p className="font-semibold">
+                      Live language model unavailable — answer was extracted from document excerpts.
+                    </p>
+                    <p className="mt-0.5 text-ink-muted">{queryResult.provider_failure_reason}</p>
+                  </AlertStrip>
                 )}
-                <span
-                  className={`text-[11px] px-2 py-0.5 rounded font-mono ${
-                    queryResult.abstained
-                      ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                      : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                  }`}
-                >
-                  {queryResult.abstained ? 'Abstained (Uncertain / Not in Corpus)' : 'Grounded in Documents'}
-                </span>
-              </div>
-            </div>
 
-            {/* The provider failure reason, when the live model could not be
-                reached. Without this the DEMO MODE badge gives no clue
-                whether the provider is unconfigured, over quota, or
-                unreachable. */}
-            {queryResult.provider_failure_reason && (
-              <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-lg text-[11px] text-amber-200 flex items-start gap-2">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
-                <span>{queryResult.provider_failure_reason}</span>
-              </div>
-            )}
-
-            <div className="text-slate-200 leading-relaxed text-xs">
-              {queryResult.answer}
-            </div>
-
-            {/* Citations list */}
-            {queryResult.citations && queryResult.citations.length > 0 && (
-              <div className="pt-2 border-t border-slate-800/80">
-                <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                  Extracted Evidence Citations:
-                </div>
-                <div className="space-y-1">
-                  {queryResult.citations.map((c: string, idx: number) => (
-                    <div key={idx} className="font-mono text-[11px] text-blue-400 bg-blue-950/30 px-2 py-1 rounded border border-blue-900/40">
-                      {c}
+                {queryResult.abstained ? (
+                  <div
+                    role="status"
+                    className="rounded-xl border border-status-warn/40 bg-status-warn-soft px-5 py-4"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill tone="warn" label="Not answered" />
+                      {queryResult.is_mock && <StatusPill tone="neutral" label="Demo mode" />}
                     </div>
-                  ))}
-                </div>
+                    <h3 className="mt-3 text-lg font-semibold text-ink">
+                      No answer found in the guidelines
+                    </h3>
+                    {queryResult.answer && (
+                      <p
+                        className={`mt-2 text-base leading-relaxed text-ink ${isBangla(queryResult.answer) ? 'font-bangla' : ''}`}
+                        lang={isBangla(queryResult.answer) ? 'bn' : undefined}
+                      >
+                        {queryResult.answer}
+                      </p>
+                    )}
+                    <p className="meta-text mt-2">
+                      Rephrase the question or check the guideline list below.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="panel-flat px-5 py-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill
+                        tone={citations.length > 0 ? 'good' : 'neutral'}
+                        label={
+                          citations.length > 0
+                            ? `Grounded in ${plural(citations.length, 'citation')}`
+                            : 'No citations returned'
+                        }
+                      />
+                      {queryResult.is_mock && <StatusPill tone="neutral" label="Demo mode" />}
+                    </div>
+                    <h3 className="section-title mt-3">Answer</h3>
+                    <p
+                      className={`mt-2 whitespace-pre-line text-base leading-relaxed text-ink ${
+                        queryResult.answer && isBangla(queryResult.answer) ? 'font-bangla' : ''
+                      }`}
+                      lang={queryResult.answer && isBangla(queryResult.answer) ? 'bn' : undefined}
+                    >
+                      {queryResult.answer || 'The service returned an empty answer.'}
+                    </p>
+                  </div>
+                )}
+
+                {citations.length > 0 && (
+                  <div>
+                    <h3 className="section-title">Sources</h3>
+                    <ol className="mt-2 flex flex-col gap-2">
+                      {citations.map((c, idx) => (
+                        <li key={`${c}-${idx}`} className="flex items-start gap-3">
+                          <span className="w-6 shrink-0 pt-1 text-right font-mono text-sm text-ink-faint">
+                            {idx + 1}.
+                          </span>
+                          <span className="tag break-all font-mono text-sm">{c}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
-      </div>
-
-      {/* Operational Documents & Contradiction Detector */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Documents Repository */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-          <div className="flex items-center space-x-2 mb-4">
-            <FileText className="w-4 h-4 text-blue-400" />
-            <h2 className="text-sm font-bold text-white">Ingested Operational Guidelines</h2>
-          </div>
-
-          <div className="space-y-3">
-            {documents.map((doc) => (
-              <div key={doc.id} className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono font-bold text-blue-400">{doc.id}</span>
-                  <span className="text-[10px] uppercase font-semibold text-slate-500">
-                    {doc.file_type} · {doc.status}
-                  </span>
-                </div>
-                <div className="font-semibold text-slate-200 mt-1">{doc.title}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  Version {doc.version} · Visibility: {doc.visibility}
-                </div>
-              </div>
-            ))}
-          </div>
         </div>
+      </Section>
 
-        {/* Contradiction Detection */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-          <div className="flex items-center space-x-2 mb-4">
-            <AlertCircle className="w-4 h-4 text-amber-400" />
-            <h2 className="text-sm font-bold text-white">Cross-Document Contradiction Detector</h2>
-          </div>
-
-          <div className="space-y-3">
-            {contradictions.length > 0 ? (
-              contradictions.map((c, i) => (
-                <div key={i} className="p-3 bg-amber-950/20 border border-amber-500/30 rounded-xl text-xs space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-amber-300">Discrepancy: {c.asset_id}</span>
-                    <span className="text-[10px] uppercase font-bold text-amber-400 px-1.5 py-0.5 bg-amber-500/10 rounded">
-                      {c.severity || 'Medium'}
-                    </span>
-                  </div>
-                  <div className="text-slate-300 text-[11px]">{c.explanation}</div>
-                  <div className="text-[10px] text-slate-500 font-mono">
-                    Docs: {c.source_a} vs {c.source_b}
-                  </div>
-                </div>
-              ))
+      {/* ------------------------------------------------------------------ */}
+      {/* Guidelines + contradictions                                       */}
+      {/* ------------------------------------------------------------------ */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Section
+          title="Guidelines"
+          description={
+            documents.status === 'ok'
+              ? `${plural(documents.data.length, 'document')} available for answers`
+              : 'Documents the answers are drawn from'
+          }
+        >
+          {documents.status === 'loading' && <LoadingState label="Loading guidelines…" />}
+          {documents.status === 'error' && (
+            <ErrorState title="Could not load the guidelines" reason={documents.reason} action={retryButton} />
+          )}
+          {documents.status === 'ok' &&
+            (documents.data.length === 0 ? (
+              <EmptyState
+                title="No guidelines ingested yet"
+                description="Questions cannot be answered until at least one guideline document has been uploaded and indexed. Ask an administrator to upload the operational guidelines, then reload this page."
+                action={retryButton}
+              />
             ) : (
-              <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-400 text-center">
-                No contradictions detected across the {documents.length} indexed document{documents.length === 1 ? '' : 's'}.
-              </div>
-            )}
-          </div>
-        </div>
+              <ul className="divide-y divide-line">
+                {documents.data.map((doc) => (
+                  <li key={doc.id} className="flex items-start justify-between gap-4 py-4 first:pt-0 last:pb-0">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <FileText className="mt-0.5 h-5 w-5 shrink-0 text-ink-faint" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <h3 className="text-base font-semibold leading-snug text-ink">{doc.title}</h3>
+                        <p className="mt-1 break-all font-mono text-sm text-ink-faint">{doc.id}</p>
+                        <p className="mt-1 text-sm text-ink-muted">
+                          {[
+                            doc.file_type ? String(doc.file_type).toUpperCase() : null,
+                            doc.version !== undefined && doc.version !== null ? `Version ${doc.version}` : null,
+                            doc.visibility ? `Visibility: ${humanize(doc.visibility)}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                    </div>
+                    <StatusPill tone={docStatusTone(doc.status)} label={humanize(doc.status ?? 'unknown')} />
+                  </li>
+                ))}
+              </ul>
+            ))}
+        </Section>
+
+        <Section
+          title="Contradictions"
+          description={
+            contradictions.status === 'ok' && contradictions.data.length > 0
+              ? `${plural(contradictions.data.length, 'contradiction')} found between guideline documents.`
+              : 'Statements that disagree between two guideline documents.'
+          }
+        >
+          {contradictions.status === 'loading' && <LoadingState label="Checking for contradictions…" />}
+          {contradictions.status === 'error' && (
+            <ErrorState
+              title="Could not run the contradiction check"
+              reason={contradictions.reason}
+              action={retryButton}
+            />
+          )}
+          {contradictions.status === 'ok' &&
+            (contradictions.data.length === 0 ? (
+              <EmptyState
+                title={
+                  docCount !== null
+                    ? `No contradictions found across ${plural(docCount, 'guideline')}.`
+                    : 'No contradictions found.'
+                }
+                description="The check compares what each document says about the same asset or rule. Nothing needs resolving right now; it runs again whenever this page loads."
+              />
+            ) : (
+              <ul className="flex flex-col gap-3">
+                {contradictions.data.map((c, i) => {
+                  const entity = c.entity || c.asset_id || 'Unnamed item';
+                  return (
+                    <li key={`${entity}-${i}`} className="panel-flat flex flex-col gap-2 px-4 py-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h3 className="min-w-0 break-words text-base font-semibold text-ink">{entity}</h3>
+                        <StatusPill
+                          tone={severityTone(c.severity || 'medium')}
+                          label={`${humanize(c.severity || 'medium')} severity`}
+                        />
+                      </div>
+                      {c.explanation && (
+                        <p className="text-sm leading-relaxed text-ink-muted">{c.explanation}</p>
+                      )}
+                      {(c.source_a || c.source_b) && (
+                        <p className="text-sm text-ink-faint">
+                          <span className="text-ink">{c.source_a || 'Unknown document'}</span>
+                          {' vs '}
+                          <span className="text-ink">{c.source_b || 'Unknown document'}</span>
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            ))}
+        </Section>
       </div>
-    </div>
+    </PageContainer>
   );
 };

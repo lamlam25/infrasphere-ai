@@ -1,27 +1,79 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  AlertTriangle,
-  Search,
-  Filter,
-  Plus,
-  ShieldAlert,
-  ShieldCheck,
-  CheckCircle,
-  ExternalLink,
-  MapPin,
-  X
-} from 'lucide-react';
+import { Plus, Search } from 'lucide-react';
 import { incidentsApi, secureAiApi } from '../services/api';
 import { Incident } from '../types';
+import {
+  PageContainer,
+  PageHeader,
+  Section,
+  StatusPill,
+  Tag,
+  LoadingState,
+  EmptyState,
+  ErrorState,
+  AboutPopover,
+  Modal,
+} from '../components/ui';
+import type { StatusTone } from '../components/ui';
+import {
+  humanize,
+  severityTone,
+  incidentStatusTone,
+  errorMessage,
+} from '../lib/format';
+
+/* ---------------------------------------------------------------------------
+ * Constants and helpers
+ * ------------------------------------------------------------------------- */
+
+/** Mirrors the backend IncidentCategory enum. */
+const CATEGORY_OPTIONS: { value: string; label: string }[] = [
+  { value: 'flooding', label: 'Flooding' },
+  { value: 'road_damage', label: 'Road damage' },
+  { value: 'bridge_damage', label: 'Bridge damage' },
+  { value: 'drainage', label: 'Drainage' },
+  { value: 'water_supply', label: 'Water supply' },
+  { value: 'other', label: 'Other' },
+];
+
+const SEVERITY_OPTIONS: { value: string; label: string }[] = [
+  { value: 'critical', label: 'Critical' },
+  { value: 'high', label: 'High' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'low', label: 'Low' },
+];
+
+const FLAGSHIP_ID = 'INC-0041';
+const BANGLA_RE = /[ঀ-৿]/;
+
+/** SecureAI action → pill tone + label. The label always carries the meaning. */
+function secureAiVerdict(decision: string | undefined): { tone: StatusTone; label: string } {
+  switch ((decision ?? '').toLowerCase()) {
+    case 'allow':
+      return { tone: 'good', label: 'Allowed' };
+    case 'block':
+      return { tone: 'bad', label: 'Blocked' };
+    case 'flag':
+      return { tone: 'warn', label: 'Flagged' };
+    case 'quarantine':
+      return { tone: 'warn', label: 'Quarantined' };
+    default:
+      return { tone: 'neutral', label: humanize(decision) || 'Unknown' };
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Page
+ * ------------------------------------------------------------------------- */
 
 export const IncidentsPage: React.FC = () => {
   const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [filteredIncidents, setFilteredIncidents] = useState<Incident[]>([]);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // New incident modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -29,29 +81,45 @@ export const IncidentsPage: React.FC = () => {
   const [newDesc, setNewDesc] = useState('');
   const [newDistrict, setNewDistrict] = useState('Sylhet');
   const [newCategory, setNewCategory] = useState('flooding');
-  const [newSeverity, setNewSeverity] = useState<'low' | 'medium' | 'high' | 'critical'>('high');
-  const [newLat, setNewLat] = useState('24.8949');
-  const [newLon, setNewLon] = useState('91.8687');
+  // No inputs for these today; kept exactly as the original payload sends them.
+  const [newSeverity] = useState<'low' | 'medium' | 'high' | 'critical'>('high');
+  const [newLat] = useState('24.8949');
+  const [newLon] = useState('91.8687');
   const [secureAiCheck, setSecureAiCheck] = useState<{ decision?: string; threat?: string } | null>(null);
+  const [isChecking, setIsChecking] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [blockedNotice, setBlockedNotice] = useState(false);
 
-  useEffect(() => {
-    loadIncidents();
-  }, []);
+  // Debounce + out-of-order protection for the live SecureAI check.
+  const checkTimer = useRef<number | null>(null);
+  const checkSeq = useRef(0);
 
-  const loadIncidents = async () => {
+  const loadIncidents = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
     try {
       const data = await incidentsApi.list();
-      setIncidents(data);
-      setFilteredIncidents(data);
+      setIncidents(Array.isArray(data) ? data : []);
     } catch (err) {
-      console.error(err);
+      setLoadError(errorMessage(err, 'Could not load incidents.'));
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
+    loadIncidents();
+  }, [loadIncidents]);
+
+  useEffect(
+    () => () => {
+      if (checkTimer.current !== null) window.clearTimeout(checkTimer.current);
+    },
+    []
+  );
+
+  const filteredIncidents = useMemo(() => {
     let result = incidents;
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -68,30 +136,65 @@ export const IncidentsPage: React.FC = () => {
     if (severityFilter !== 'all') {
       result = result.filter((i) => i.severity.toLowerCase() === severityFilter.toLowerCase());
     }
-    setFilteredIncidents(result);
+    return result;
   }, [search, categoryFilter, severityFilter, incidents]);
 
-  const handleDescChange = async (text: string) => {
+  const clearFilters = () => {
+    setSearch('');
+    setCategoryFilter('all');
+    setSeverityFilter('all');
+  };
+
+  const handleDescChange = (text: string) => {
     setNewDesc(text);
+    setBlockedNotice(false);
+    if (checkTimer.current !== null) window.clearTimeout(checkTimer.current);
+    const seq = ++checkSeq.current;
+
     if (text.length > 5) {
-      try {
-        const check = await secureAiApi.inspectPrompt(text);
-        setSecureAiCheck({ decision: check.decision, threat: check.threat_type });
-      } catch (err) {
-        // ignore
-      }
+      setIsChecking(true);
+      checkTimer.current = window.setTimeout(async () => {
+        try {
+          const check = await secureAiApi.inspectPrompt(text);
+          if (seq !== checkSeq.current) return; // a newer keystroke superseded this one
+          setSecureAiCheck({ decision: check.decision, threat: check.threat_type });
+        } catch {
+          // Live check is advisory; the backend inspects again on submit.
+        } finally {
+          if (seq === checkSeq.current) setIsChecking(false);
+        }
+      }, 400);
     } else {
+      setIsChecking(false);
       setSecureAiCheck(null);
     }
   };
 
+  const resetForm = () => {
+    if (checkTimer.current !== null) window.clearTimeout(checkTimer.current);
+    checkSeq.current += 1;
+    setNewTitle('');
+    setNewDesc('');
+    setSecureAiCheck(null);
+    setIsChecking(false);
+    setCreateError(null);
+    setBlockedNotice(false);
+  };
+
+  const closeModal = useCallback(() => {
+    setIsModalOpen(false);
+    setCreateError(null);
+    setBlockedNotice(false);
+  }, []);
+
   const handleCreateIncident = async (e: React.FormEvent) => {
     e.preventDefault();
     if (secureAiCheck?.decision === 'block') {
-      alert('SecureAI blocked this report: malicious input or prompt injection detected.');
+      setBlockedNotice(true);
       return;
     }
     setIsSubmitting(true);
+    setCreateError(null);
     try {
       await incidentsApi.create({
         title: newTitle,
@@ -101,296 +204,347 @@ export const IncidentsPage: React.FC = () => {
         severity: newSeverity,
         latitude: parseFloat(newLat) || 24.89,
         longitude: parseFloat(newLon) || 91.86,
-        language: /[\u0980-\u09FF]/.test(newDesc) ? 'bn' : 'en',
+        language: BANGLA_RE.test(newDesc) ? 'bn' : 'en',
         source: 'manual_intake',
         is_synthetic: true,
       });
       setIsModalOpen(false);
-      setNewTitle('');
-      setNewDesc('');
-      setSecureAiCheck(null);
+      resetForm();
       await loadIncidents();
     } catch (err) {
-      console.error(err);
+      setCreateError(errorMessage(err, 'The incident could not be registered.'));
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const severityBadge = (sev: string) => {
-    const map: Record<string, string> = {
-      critical: 'bg-red-500/10 text-red-400 border-red-500/20',
-      high: 'bg-orange-500/10 text-orange-400 border-orange-500/20',
-      medium: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20',
-      low: 'bg-blue-500/10 text-blue-400 border-blue-500/20',
-    };
-    return (
-      <span className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase border ${map[sev] || ''}`}>
-        {sev}
-      </span>
-    );
-  };
+  const isBlocked = secureAiCheck?.decision === 'block';
+  const descIsBangla = BANGLA_RE.test(newDesc);
+  const titleIsBangla = BANGLA_RE.test(newTitle);
 
-  const statusBadge = (st: string) => {
-    // Mirrors the backend IncidentStatus enum exactly.
-    const map: Record<string, string> = {
-      received: 'bg-slate-800 text-slate-300 border-slate-700',
-      analyzing: 'bg-blue-500/10 text-blue-400 border-blue-500/20',
-      recommendation_ready: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
-      pending_approval: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
-      approved: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-      rejected: 'bg-red-500/10 text-red-400 border-red-500/20',
-      closed: 'bg-emerald-600 text-white border-transparent',
-    };
-    return (
-      <span className={`px-2 py-0.5 rounded text-[10px] font-medium border ${map[st] || 'bg-slate-800 text-slate-400'}`}>
-        {st.replace('_', ' ')}
-      </span>
+  const intakeButton = (
+    <button type="button" onClick={() => setIsModalOpen(true)} className="btn btn-primary gap-2">
+      <Plus className="h-4 w-4" aria-hidden="true" />
+      <span>New Incident Intake</span>
+    </button>
+  );
+
+  /* -- Section body ------------------------------------------------------ */
+
+  let body: React.ReactNode;
+  let flushBody = false;
+
+  if (isLoading && incidents.length === 0) {
+    body = <LoadingState label="Loading incidents…" />;
+  } else if (loadError) {
+    body = (
+      <ErrorState
+        title="Could not load incidents"
+        reason={loadError}
+        action={
+          <button type="button" className="btn btn-secondary" onClick={loadIncidents}>
+            Try again
+          </button>
+        }
+      />
     );
-  };
+  } else if (incidents.length === 0) {
+    body = (
+      <EmptyState
+        title="No incidents recorded yet"
+        description="Nothing has been reported through intake, and no seed data is loaded in the database. Register the first report to start tracking it here."
+        action={intakeButton}
+      />
+    );
+  } else if (filteredIncidents.length === 0) {
+    body = (
+      <EmptyState
+        title="No incidents match these filters"
+        description="No incident matches the current search, category and severity together. Clear the filters to see every incident."
+        action={
+          <button type="button" className="btn btn-secondary" onClick={clearFilters}>
+            Clear filters
+          </button>
+        }
+      />
+    );
+  } else {
+    flushBody = true;
+    body = (
+      <div className="table-scroll max-h-[calc(100vh-300px)] min-h-[360px]">
+        <table className="data-table data-table-roomy min-w-[860px]">
+          <thead>
+            <tr>
+              <th className="pl-6!">Incident</th>
+              <th>District</th>
+              <th>Category</th>
+              <th>Severity</th>
+              <th>Status</th>
+              <th className="pr-6! text-right">
+                <span className="sr-only">Action</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredIncidents.map((inc) => {
+              const isFlagship = inc.id === FLAGSHIP_ID;
+              return (
+                <tr key={inc.id}>
+                  <td className="pl-6! min-w-[320px]">
+                    <div className="min-w-0 max-w-[560px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="text-base font-semibold leading-snug text-ink"
+                          lang={BANGLA_RE.test(inc.title) ? 'bn' : undefined}
+                        >
+                          {inc.title}
+                        </span>
+                        {isFlagship && <Tag>Demo scenario</Tag>}
+                      </div>
+                      <div className="mt-0.5 font-mono text-sm text-ink-faint">{inc.id}</div>
+                      {inc.description && (
+                        <p
+                          className="mt-1 truncate text-sm text-ink-muted"
+                          title={inc.description}
+                          lang={BANGLA_RE.test(inc.description) ? 'bn' : undefined}
+                        >
+                          {inc.description}
+                        </p>
+                      )}
+                    </div>
+                  </td>
+                  <td className="whitespace-nowrap text-ink">
+                    {inc.district || <span className="text-ink-faint">Not recorded</span>}
+                  </td>
+                  <td className="whitespace-nowrap text-ink-muted">{humanize(inc.category)}</td>
+                  <td className="whitespace-nowrap">
+                    <StatusPill tone={severityTone(inc.severity)} label={humanize(inc.severity)} />
+                  </td>
+                  <td className="whitespace-nowrap">
+                    <StatusPill tone={incidentStatusTone(inc.status)} label={humanize(inc.status)} />
+                  </td>
+                  <td className="pr-6! text-right whitespace-nowrap">
+                    <Link
+                      to={`/incidents/${inc.id}`}
+                      className={`btn ${isFlagship ? 'btn-primary' : 'btn-secondary'}`}
+                      aria-label={`Investigate ${inc.id}`}
+                    >
+                      Investigate
+                    </Link>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  const verdict = secureAiCheck ? secureAiVerdict(secureAiCheck.decision) : null;
+  const threat =
+    secureAiCheck?.threat && secureAiCheck.threat.toLowerCase() !== 'none'
+      ? humanize(secureAiCheck.threat)
+      : null;
 
   return (
-    <div className="space-y-6">
-      {/* Header bar */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-white tracking-tight">Bangladesh Infrastructure Incidents</h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Intake, triage, and multi-agent coordination records ({filteredIncidents.length} of {incidents.length} shown)
-          </p>
-        </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors shadow-lg shadow-emerald-900/30"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Incident Intake</span>
-        </button>
-      </div>
+    <PageContainer>
+      <PageHeader
+        eyebrow="Monitor"
+        title="Incidents"
+        description="Reported infrastructure incidents across Bangladesh."
+        actions={
+          <>
+            <AboutPopover title="About incidents">
+              <p>
+                Each incident is a field report of infrastructure damage, such as flooding, a
+                damaged road or bridge, blocked drainage or a water supply failure. Open one with
+                Investigate to see the agents' analysis and recommendation.
+              </p>
+              <p>
+                Reports entered through intake are checked by SecureAI for prompt injection and
+                other malicious input before they are stored. A blocked report cannot be
+                registered.
+              </p>
+              <p>The incidents in this environment are synthetic demo data.</p>
+            </AboutPopover>
+            {intakeButton}
+          </>
+        }
+      />
 
-      {/* Filter and Search Bar */}
-      <div className="bg-slate-900 border border-slate-800 p-3 rounded-xl flex flex-wrap items-center gap-3">
-        <div className="flex-1 min-w-[200px] relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by ID, district, or title..."
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-          />
-        </div>
-
-        <div className="flex items-center space-x-2">
-          <Filter className="w-3.5 h-3.5 text-slate-400" />
-          <select
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
-          >
-            <option value="all">All Categories</option>
-            <option value="flooding">Flooding</option>
-            <option value="road_damage">Road Damage</option>
-            <option value="bridge_damage">Bridge Damage</option>
-            <option value="drainage">Drainage</option>
-            <option value="water_supply">Water Supply</option>
-            <option value="other">Other</option>
-          </select>
-
-          <select
-            value={severityFilter}
-            onChange={(e) => setSeverityFilter(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
-          >
-            <option value="all">All Severities</option>
-            <option value="critical">Critical</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
-          </select>
-        </div>
-      </div>
-
-      {/* Incidents Table */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xl">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-950/60 text-slate-400 uppercase tracking-wider text-[11px] border-b border-slate-800">
-              <tr>
-                <th className="py-3 px-4">Incident ID</th>
-                <th className="py-3 px-4">District / Location</th>
-                <th className="py-3 px-4">Title & Context</th>
-                <th className="py-3 px-4">Category</th>
-                <th className="py-3 px-4">Severity</th>
-                <th className="py-3 px-4">Workflow Status</th>
-                <th className="py-3 px-4 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800 text-slate-300">
-              {filteredIncidents.map((inc) => {
-                const isFlagship = inc.id === 'INC-0041';
-                return (
-                  <tr
-                    key={inc.id}
-                    className={`hover:bg-slate-800/40 transition-colors ${
-                      isFlagship ? 'bg-emerald-950/20 border-l-2 border-emerald-500' : ''
-                    }`}
-                  >
-                    <td className="py-3 px-4 font-mono font-bold text-slate-200 whitespace-nowrap">
-                      <div className="flex items-center space-x-1.5">
-                        <span>{inc.id}</span>
-                        {isFlagship && (
-                          <span className="text-[9px] font-semibold uppercase bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-1 py-0.2 rounded">
-                            Demo
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 font-medium text-slate-200 whitespace-nowrap">
-                      <div className="flex items-center space-x-1">
-                        <MapPin className="w-3.5 h-3.5 text-slate-500" />
-                        <span>{inc.district}</span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 max-w-md truncate">
-                      <div className="font-semibold text-slate-200 truncate">{inc.title}</div>
-                      <div className="text-[11px] text-slate-500 truncate">{inc.description}</div>
-                    </td>
-                    <td className="py-3 px-4 capitalize whitespace-nowrap">{inc.category.replace('_', ' ')}</td>
-                    <td className="py-3 px-4 whitespace-nowrap">{severityBadge(inc.severity)}</td>
-                    <td className="py-3 px-4 whitespace-nowrap">{statusBadge(inc.status)}</td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <Link
-                        to={`/incidents/${inc.id}`}
-                        className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded text-xs font-semibold transition-colors ${
-                          isFlagship
-                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-900/30'
-                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                        }`}
-                      >
-                        <span>Investigate</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </Link>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Modal: New Incident Intake */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
-            <button
-              onClick={() => setIsModalOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white"
+      <Section
+        title="All incidents"
+        description={
+          loadError || (isLoading && incidents.length === 0)
+            ? undefined
+            : `${filteredIncidents.length} of ${incidents.length} incidents shown`
+        }
+        bodyClassName={flushBody ? 'p-0!' : ''}
+        actions={
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative w-56 xl:w-72">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                className="field pl-9"
+                placeholder="Search by ID, district or title"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                aria-label="Search incidents"
+              />
+            </div>
+            <select
+              className="field w-auto"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              aria-label="Filter by category"
             >
-              <X className="w-5 h-5" />
-            </button>
+              <option value="all">All categories</option>
+              {CATEGORY_OPTIONS.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+            <select
+              className="field w-auto"
+              value={severityFilter}
+              onChange={(e) => setSeverityFilter(e.target.value)}
+              aria-label="Filter by severity"
+            >
+              <option value="all">All severities</option>
+              {SEVERITY_OPTIONS.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        }
+      >
+        {body}
+      </Section>
 
-            <h3 className="text-base font-bold text-white mb-1">New Infrastructure Incident Intake</h3>
-            <p className="text-xs text-slate-400 mb-4">
-              Protected by SecureAI Gateway prompt inspection & input threat defense.
-            </p>
+      {isModalOpen && (
+        <Modal
+          title="New incident intake"
+          description="Reports are checked by SecureAI before they are stored."
+          onClose={closeModal}
+        >
+          <form onSubmit={handleCreateIncident} className="flex flex-col gap-5">
+            <div>
+              <label className="field-label" htmlFor="intake-title">
+                Title
+              </label>
+              <input
+                id="intake-title"
+                type="text"
+                className="field"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="e.g. Submerged culvert at Sunamganj bypass"
+                lang={titleIsBangla ? 'bn' : undefined}
+                required
+              />
+            </div>
 
-            <form onSubmit={handleCreateIncident} className="space-y-3.5">
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Title</label>
-                <input
-                  type="text"
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="e.g. Submerged Culvert at Sunamganj By-pass"
-                  required
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">District</label>
-                  <input
-                    type="text"
-                    value={newDistrict}
-                    onChange={(e) => setNewDistrict(e.target.value)}
-                    required
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Category</label>
-                  <select
-                    value={newCategory}
-                    onChange={(e) => setNewCategory(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
-                  >
-                    <option value="flooding">Flooding</option>
-                    <option value="bridge_damage">Bridge Damage</option>
-                    <option value="road_washout">Road Washout</option>
-                    <option value="drainage_block">Drainage Block</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Report Description (Bangla or English)
+                <label className="field-label" htmlFor="intake-district">
+                  District
                 </label>
-                <textarea
-                  value={newDesc}
-                  onChange={(e) => handleDescChange(e.target.value)}
-                  rows={3}
-                  placeholder="Describe damage, road impassability, or flood depth..."
+                <input
+                  id="intake-district"
+                  type="text"
+                  className="field"
+                  value={newDistrict}
+                  onChange={(e) => setNewDistrict(e.target.value)}
                   required
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                 />
-                {/* Real-time SecureAI Indicator */}
-                {secureAiCheck && (
-                  <div
-                    className={`mt-1.5 p-2 rounded-lg text-xs flex items-center justify-between border ${
-                      secureAiCheck.decision === 'block'
-                        ? 'bg-red-500/10 border-red-500/20 text-red-400'
-                        : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
-                    }`}
-                  >
-                    <div className="flex items-center space-x-1.5">
-                      {secureAiCheck.decision === 'block' ? (
-                        <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
-                      ) : (
-                        <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                      )}
-                      <span>
-                        SecureAI Status: <strong>{secureAiCheck.decision?.toUpperCase()}</strong>
-                        {secureAiCheck.threat && ` (${secureAiCheck.threat})`}
-                      </span>
-                    </div>
-                  </div>
+              </div>
+              <div>
+                <label className="field-label" htmlFor="intake-category">
+                  Category
+                </label>
+                <select
+                  id="intake-category"
+                  className="field"
+                  value={newCategory}
+                  onChange={(e) => setNewCategory(e.target.value)}
+                >
+                  {CATEGORY_OPTIONS.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="field-label" htmlFor="intake-desc">
+                Report description (Bangla or English)
+              </label>
+              <textarea
+                id="intake-desc"
+                className="field min-h-[120px] resize-y"
+                value={newDesc}
+                onChange={(e) => handleDescChange(e.target.value)}
+                rows={4}
+                placeholder="Describe the damage, whether roads are passable, or the flood depth"
+                lang={descIsBangla ? 'bn' : undefined}
+                required
+              />
+
+              <div className="mt-3 flex min-h-[28px] flex-wrap items-center gap-2 text-sm" aria-live="polite">
+                <span className="text-ink-muted">SecureAI check:</span>
+                {verdict ? (
+                  <>
+                    <StatusPill tone={verdict.tone} label={verdict.label} />
+                    {threat && <span className="text-ink-muted">{threat}</span>}
+                    {isChecking && <span className="text-ink-faint">Re-checking…</span>}
+                  </>
+                ) : isChecking ? (
+                  <span className="text-ink-faint">Checking…</span>
+                ) : (
+                  <span className="text-ink-faint">Runs once the description is longer than 5 characters.</span>
                 )}
               </div>
+            </div>
 
-              <div className="flex justify-end space-x-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-3.5 py-1.5 rounded-lg text-xs text-slate-400 hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting || secureAiCheck?.decision === 'block'}
-                  className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-medium transition-colors"
-                >
-                  {isSubmitting ? 'Submitting...' : 'Register Incident'}
-                </button>
+            {(isBlocked || blockedNotice) && (
+              <div
+                role="alert"
+                className="rounded-lg border border-status-bad/40 bg-status-bad-soft px-4 py-3 text-sm text-ink"
+              >
+                SecureAI blocked this report: it looks like malicious input or a prompt injection.
+                Rewrite the description as a plain damage report to register it.
               </div>
-            </form>
-          </div>
-        </div>
+            )}
+
+            {createError && (
+              <ErrorState title="The incident was not registered" reason={createError} />
+            )}
+
+            <div className="flex flex-wrap justify-end gap-3 border-t border-line pt-5">
+              <button type="button" onClick={closeModal} className="btn btn-ghost">
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting || isBlocked}
+                className="btn btn-primary"
+              >
+                {isSubmitting ? 'Registering…' : 'Register incident'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
-    </div>
+    </PageContainer>
   );
 };

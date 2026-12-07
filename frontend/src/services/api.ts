@@ -170,6 +170,14 @@ export const auditApi = {
   },
 };
 
+/** Read-only user directory, used to show actor names in the audit trail. */
+export const usersApi = {
+  list: async () => {
+    const res = await api.get('/users');
+    return res.data as Array<{ id: string; email: string; full_name: string; role: string }>;
+  },
+};
+
 export const dataSourcesApi = {
   listStations: async () => {
     const res = await api.get('/data-sources/stations');

@@ -1,236 +1,680 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Search,
+  MapPin,
   Users,
   Bot,
-  UserCheck,
-  CheckCircle2,
-  ListTodo,
-  Sparkles,
+  ChevronDown,
   Calculator,
-  ArrowRight,
-  Shield,
-  MapPin
+  CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
 import { workforceApi } from '../services/api';
-import { Team, Agent, Task } from '../types';
+import { Team, Agent } from '../types';
+import {
+  PageHeader,
+  Section,
+  StatusPill,
+  Tag,
+  Meter,
+  LoadingState,
+  EmptyState,
+  ErrorState,
+} from '../components/ui';
+
+/* ---------------------------------------------------------------------------
+ * Types for the simulate-match response.
+ * ------------------------------------------------------------------------- */
+
+interface MatchResult {
+  rank: number;
+  team_id: string;
+  team_name: string;
+  district: string | null;
+  zone: string | null;
+  status: string | null;
+  composite_score: number;
+  breakdown: {
+    skill_match: number;
+    zone_proximity: number;
+    availability: number;
+    workload_factor: number;
+  };
+  matched_skills: string[];
+  missing_skills: string[];
+  explanation: string;
+}
+
+/* ---------------------------------------------------------------------------
+ * Display helpers — pure presentation, no data invention.
+ * ------------------------------------------------------------------------- */
+
+/** `coastal_engineering` → `Coastal engineering`. */
+function humanize(value: string): string {
+  return value
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^./, (c) => c.toUpperCase());
+}
+
+function teamTone(status: string | null | undefined): 'good' | 'warn' | 'bad' | 'neutral' {
+  switch ((status ?? '').toLowerCase()) {
+    case 'available':
+      return 'good';
+    case 'busy':
+      return 'warn';
+    case 'unavailable':
+      return 'bad';
+    default:
+      return 'neutral';
+  }
+}
+
+function agentTone(status: string | null | undefined): 'good' | 'warn' | 'bad' | 'neutral' {
+  switch ((status ?? '').toLowerCase()) {
+    case 'active':
+      return 'good';
+    case 'paused':
+      return 'warn';
+    case 'inactive':
+      return 'bad';
+    default:
+      return 'neutral';
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Page
+ * ------------------------------------------------------------------------- */
 
 export const WorkforceOSPage: React.FC = () => {
   const [teams, setTeams] = useState<Team[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [selectedDistrict, setSelectedDistrict] = useState('Sunamganj');
   const [selectedSkill, setSelectedSkill] = useState('flood_response');
-  const [simResults, setSimResults] = useState<any[]>([]);
+  const [simResults, setSimResults] = useState<MatchResult[]>([]);
   const [isSimulating, setIsSimulating] = useState(false);
+  const [simError, setSimError] = useState<string | null>(null);
+
+  const [showFormula, setShowFormula] = useState(false);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
 
   useEffect(() => {
-    loadWorkforce();
-  }, []);
+    let cancelled = false;
 
-  const loadWorkforce = async () => {
-    try {
-      const [teamsData, agentsData, tasksData] = await Promise.all([
-        workforceApi.listTeams(),
-        workforceApi.listAgents(),
-        workforceApi.listTasks(),
-      ]);
-      setTeams(teamsData);
-      setAgents(agentsData);
-      setTasks(tasksData);
-    } catch (err) {
-      console.error(err);
-    }
-  };
+    const load = async () => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const [teamsData, agentsData] = await Promise.all([
+          workforceApi.listTeams(),
+          workforceApi.listAgents(),
+        ]);
+        if (cancelled) return;
+        setTeams(Array.isArray(teamsData) ? teamsData : []);
+        setAgents(Array.isArray(agentsData) ? agentsData : []);
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error ? err.message : 'Could not reach the WorkforceOS API.'
+          );
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleSimulate = async () => {
     setIsSimulating(true);
+    setSimError(null);
     try {
-      const res = await workforceApi.simulateMatch([selectedSkill, 'structural_inspection'], selectedDistrict);
-      setSimResults(res);
+      const res = await workforceApi.simulateMatch(
+        [selectedSkill, 'structural_inspection'],
+        selectedDistrict,
+      );
+      setSimResults(Array.isArray(res) ? res : []);
     } catch (err) {
-      console.error(err);
+      setSimResults([]);
+      setSimError(
+        err instanceof Error ? err.message : 'The matching engine did not return a result.'
+      );
     } finally {
       setIsSimulating(false);
     }
   };
 
+  /* -- Derived view data ------------------------------------------------- */
+
+  const districts = useMemo(() => {
+    const names = new Set<string>();
+    teams.forEach((t) => {
+      const d = t.district || t.zone;
+      if (d) names.add(d);
+    });
+    return Array.from(names).sort();
+  }, [teams]);
+
+  const skills = useMemo(() => {
+    const names = new Set<string>();
+    teams.forEach((t) => t.skills?.forEach((s) => names.add(s.skill)));
+    return Array.from(names).sort();
+  }, [teams]);
+
+  const filteredTeams = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return teams.filter((team) => {
+      const area = (team.district || team.zone || '').toLowerCase();
+      const name = team.name.toLowerCase();
+      const skillText = (team.skills ?? []).map((s) => s.skill).join(' ').toLowerCase();
+
+      const matchesTerm =
+        term.length === 0 ||
+        name.includes(term) ||
+        area.includes(term) ||
+        skillText.includes(term);
+      const matchesStatus = statusFilter === 'all' || team.status === statusFilter;
+
+      return matchesTerm && matchesStatus;
+    });
+  }, [teams, search, statusFilter]);
+
+  const topResult = simResults.length > 0 ? simResults[0] : null;
+
+  /* -- Render ------------------------------------------------------------ */
+
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-[1600px]">
+        <PageHeader title="WorkforceOS" eyebrow="Coordination" />
+        <div className="panel mt-6">
+          <LoadingState label="Loading teams and agents…" />
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="mx-auto max-w-[1600px]">
+        <PageHeader title="WorkforceOS" eyebrow="Coordination" />
+        <div className="mt-6">
+          <ErrorState reason={loadError} />
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-6 max-w-6xl mx-auto">
-      {/* Pillar Header */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center space-x-2 px-2.5 py-0.5 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/20 text-xs font-semibold uppercase tracking-wider mb-2">
-            <Users className="w-3.5 h-3.5" />
-            <span>Pillar 3 · Human-Agent Teaming</span>
+    <div className="mx-auto flex max-w-[1600px] flex-col gap-6">
+      {/* ---------------------------------------------------------------- */}
+      {/* a) Header + formula popover                                     */}
+      {/* ---------------------------------------------------------------- */}
+      <PageHeader
+        eyebrow="Coordination"
+        title="WorkforceOS"
+        description="Match human field response teams and AI agents to incidents with an explainable, weighted score."
+        actions={
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowFormula((open) => !open)}
+              aria-expanded={showFormula}
+              aria-haspopup="dialog"
+              className="btn btn-secondary gap-2"
+            >
+              <Calculator className="h-4 w-4" aria-hidden="true" />
+              <span>How scoring works</span>
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${showFormula ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {showFormula && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Close scoring explanation"
+                  className="fixed inset-0 z-10 cursor-default"
+                  onClick={() => setShowFormula(false)}
+                />
+                <div
+                  role="dialog"
+                  aria-label="How scoring works"
+                  className="panel absolute right-0 top-[52px] z-20 w-[min(420px,calc(100vw-2rem))] p-5 shadow-raised"
+                >
+                  <h3 className="section-title">How scoring works</h3>
+                  <p className="meta-text mt-1.5 leading-relaxed">
+                    Every team gets one score out of 100 from four factors. Each factor is
+                    weighted so the biggest one counts most.
+                  </p>
+
+                  <ul className="mt-4 space-y-3">
+                    {[
+                      {
+                        key: 'S',
+                        weight: '0.40',
+                        label: 'Skill',
+                        text: 'How well the team’s recorded skills and proficiency cover the skills the task needs.',
+                      },
+                      {
+                        key: 'Z',
+                        weight: '0.25',
+                        label: 'Proximity',
+                        text: 'How close the team operates to the incident district — full marks in the same district, partial in the same division.',
+                      },
+                      {
+                        key: 'A',
+                        weight: '0.20',
+                        label: 'Availability',
+                        text: 'Whether the team is currently available, busy or unavailable.',
+                      },
+                      {
+                        key: 'L',
+                        weight: '0.15',
+                        label: 'Workload',
+                        text: 'How many active tasks the team already holds, against a five-task capacity.',
+                      },
+                    ].map((factor) => (
+                      <li key={factor.key} className="flex gap-3">
+                        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft font-mono text-sm font-bold text-accent">
+                          {factor.key}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-baseline gap-x-2">
+                            <span className="text-sm font-semibold text-ink">{factor.label}</span>
+                            <span className="font-mono text-xs text-ink-faint">
+                              weight {factor.weight}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-sm leading-relaxed text-ink-muted">
+                            {factor.text}
+                          </p>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <p className="panel-flat mt-4 px-4 py-3 font-mono text-xs text-ink-muted">
+                    Score = 0.40·S + 0.25·Z + 0.20·A + 0.15·L
+                  </p>
+                </div>
+              </>
+            )}
           </div>
-          <h1 className="text-xl font-bold text-white tracking-tight">WorkforceOS Coordination Engine</h1>
-          <p className="text-xs text-slate-400 max-w-2xl mt-1">
-            Task decomposition with DAG dependency validation, multi-agent operational dispatch, and explainable mathematical candidate scoring.
-          </p>
-        </div>
+        }
+      />
 
-        <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs font-mono text-purple-300">
-          Score = 0.40·S + 0.25·Z + 0.20·A + 0.15·L
-        </div>
-      </div>
-
-      {/* AI Agent Roster */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <div className="flex items-center space-x-2 mb-4">
-          <Bot className="w-4 h-4 text-purple-400" />
-          <h2 className="text-sm font-bold text-white">Autonomous Agent Roster</h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {agents.map((ag) => (
-            <div key={ag.id} className="p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-200">{ag.name}</span>
-                <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  {ag.status}
-                </span>
-              </div>
-              <div className="text-slate-400 text-[11px] font-mono">{ag.role}</div>
-              <div className="pt-2 border-t border-slate-800/80 flex flex-wrap gap-1">
-                {ag.capabilities?.map((cap, i) => (
-                  <span key={i} className="text-[10px] bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded">
-                    {cap}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Candidate Team Scoring Simulator */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center space-x-2">
-            <Calculator className="w-4 h-4 text-purple-400" />
-            <h2 className="text-sm font-bold text-white">Explainable Team Match Scoring Simulator</h2>
-          </div>
-          <span className="text-xs text-slate-400">Mathematical transparency</span>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Target District</label>
+      {/* ---------------------------------------------------------------- */}
+      {/* b) Matching form — the primary action                          */}
+      {/* ---------------------------------------------------------------- */}
+      <Section
+        title="Find the best response team"
+        description="Pick the incident location and the primary skill needed, then run the matching engine."
+      >
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-end">
+          <div className="min-w-0">
+            <label className="field-label" htmlFor="wf-district">
+              Target district
+            </label>
             <select
+              id="wf-district"
+              className="field"
               value={selectedDistrict}
               onChange={(e) => setSelectedDistrict(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500"
             >
-              <option value="Sunamganj">Sunamganj (Sylhet Division)</option>
-              <option value="Sylhet">Sylhet Sadar</option>
-              <option value="Chittagong">Chittagong Port</option>
-              <option value="Dhaka">Dhaka Central</option>
+              {districts.length === 0 && <option value="Sunamganj">Sunamganj</option>}
+              {districts.map((district) => (
+                <option key={district} value={district}>
+                  {district}
+                </option>
+              ))}
             </select>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Primary Required Skill</label>
+          <div className="min-w-0">
+            <label className="field-label" htmlFor="wf-skill">
+              Primary required skill
+            </label>
             <select
+              id="wf-skill"
+              className="field"
               value={selectedSkill}
               onChange={(e) => setSelectedSkill(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500"
             >
-              <option value="flood_response">Flood &amp; Water Response</option>
-              <option value="structural_inspection">Structural &amp; Bridge Inspection</option>
-              <option value="heavy_equipment">Heavy Dewatering Equipment</option>
-              <option value="traffic_control">Traffic &amp; Embankment Barricades</option>
+              {skills.length === 0 && <option value="flood_response">Flood response</option>}
+              {skills.map((skill) => (
+                <option key={skill} value={skill}>
+                  {humanize(skill)}
+                </option>
+              ))}
             </select>
           </div>
 
-          <div className="flex items-end">
+          <div className="lg:w-56">
             <button
+              type="button"
               onClick={handleSimulate}
               disabled={isSimulating}
-              className="w-full px-4 py-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center justify-center space-x-2 transition-colors shadow-lg shadow-purple-900/30"
+              className="btn btn-primary w-full whitespace-nowrap"
             >
               {isSimulating ? (
-                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                <>
+                  <span
+                    className="h-4 w-4 animate-spin rounded-full border-2 border-accent-ink border-t-transparent"
+                    aria-hidden="true"
+                  />
+                  <span>Matching teams…</span>
+                </>
               ) : (
-                <Sparkles className="w-3.5 h-3.5" />
+                <span>Run team match</span>
               )}
-              <span>Calculate Explainable Match</span>
             </button>
           </div>
         </div>
 
-        {/* Simulator Results */}
-        {simResults.length > 0 && (
-          <div className="mt-4 space-y-2">
-            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-              Ranked Team Candidates (Sub-Score Breakdown):
-            </div>
-            {simResults.slice(0, 3).map((r, idx) => (
-              <div
-                key={idx}
-                className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs flex flex-col md:flex-row md:items-center justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-center space-x-2">
-                    <span className="font-bold text-white text-sm">{r.team_name}</span>
-                    <span className="text-[10px] text-slate-400 font-mono">({r.team_id})</span>
-                    <span className="text-[10px] bg-slate-800 px-2 py-0.5 rounded text-slate-300">
-                      {r.district}
-                    </span>
-                  </div>
-                  <div className="flex items-center space-x-3 text-[11px] text-slate-400 mt-1 font-mono">
-                    <span>Skill match: <strong className="text-purple-400">{r.breakdown?.skill_match?.toFixed(2)}</strong></span>
-                    <span>•</span>
-                    <span>Zone proximity: <strong className="text-purple-400">{r.breakdown?.zone_proximity?.toFixed(2)}</strong></span>
-                    <span>•</span>
-                    <span>Availability: <strong className="text-purple-400">{r.breakdown?.availability?.toFixed(2)}</strong></span>
-                    <span>•</span>
-                    <span>Workload factor: <strong className="text-purple-400">{r.breakdown?.workload_factor?.toFixed(2)}</strong></span>
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0">
-                  <div className="text-[10px] text-slate-500 uppercase font-semibold">Total Composite Score</div>
-                  <div className="text-lg font-bold font-mono text-purple-400">
-                    {(r.composite_score * 100).toFixed(1)} / 100
-                  </div>
-                </div>
-              </div>
-            ))}
+        {simError && (
+          <div className="mt-5">
+            <ErrorState
+              title="Matching failed"
+              reason={simError}
+              action={
+                <button type="button" onClick={handleSimulate} className="btn btn-secondary">
+                  Try again
+                </button>
+              }
+            />
           </div>
         )}
-      </div>
+      </Section>
 
-      {/* Human Response Teams List */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <div className="flex items-center space-x-2 mb-4">
-          <UserCheck className="w-4 h-4 text-purple-400" />
-          <h2 className="text-sm font-bold text-white">Regional Field Response Teams</h2>
-        </div>
+      {/* ---------------------------------------------------------------- */}
+      {/* c) Results                                                       */}
+      {/* ---------------------------------------------------------------- */}
+      {simResults.length > 0 && (
+        <Section
+          title="Ranked candidates"
+          description="Highest composite score first. Bars show each factor against its weighted contribution."
+          bodyClassName="p-0 sm:p-0"
+        >
+          <ul className="divide-y divide-line">
+            {simResults.map((result, index) => {
+              const isTop = index === 0;
+              const outsideDistrict =
+                !!selectedDistrict &&
+                !!result.district &&
+                result.district.toLowerCase() !== selectedDistrict.toLowerCase();
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {teams.map((t) => (
-            <div key={t.id} className="p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-200">{t.name}</span>
-                <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  {t.status}
-                </span>
-              </div>
-              <div className="flex items-center space-x-1 text-slate-400 text-[11px]">
-                <MapPin className="w-3.5 h-3.5" />
-                <span>{t.district} ({t.zone})</span>
-              </div>
-              <div className="pt-2 border-t border-slate-800/80 flex flex-wrap gap-1">
-                {t.skills?.map((sk, i) => (
-                  <span key={i} className="text-[10px] bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded">
-                    {sk.skill} ({(sk.proficiency * 100).toFixed(0)}%)
-                  </span>
-                ))}
-              </div>
+              return (
+                <li
+                  key={result.team_id}
+                  className={`px-6 py-5 ${isTop ? 'bg-accent-soft/30' : ''}`}
+                >
+                  <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+                    {/* Identity */}
+                    <div className="min-w-0 lg:max-w-[42%]">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="font-mono text-sm font-bold text-ink-faint">
+                          #{result.rank}
+                        </span>
+                        <h3 className="text-lg font-bold leading-tight text-ink">
+                          {result.team_name}
+                        </h3>
+                        {isTop && <StatusPill tone="accent" label="Top match" />}
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="flex items-center gap-1.5 text-sm text-ink-muted">
+                          <MapPin className="h-4 w-4 shrink-0 text-ink-faint" aria-hidden="true" />
+                          <span className="font-medium text-ink">
+                            {result.district ?? result.zone ?? 'District not recorded'}
+                          </span>
+                        </span>
+                        <StatusPill
+                          tone={teamTone(result.status)}
+                          label={humanize(result.status ?? 'unknown')}
+                        />
+                      </div>
+
+                      {outsideDistrict && (
+                        <p className="mt-3 flex items-start gap-2 rounded-lg border border-status-warn/40 bg-status-warn-soft px-3 py-2 text-sm text-status-warn">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>
+                            Outside the target district — this team operates in{' '}
+                            <strong className="font-semibold">{result.district}</strong>, not{' '}
+                            {selectedDistrict}.
+                          </span>
+                        </p>
+                      )}
+
+                      {result.missing_skills.length > 0 && (
+                        <p className="mt-3 flex items-start gap-2 text-sm text-ink-muted">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-warn" aria-hidden="true" />
+                          <span>
+                            Missing:{' '}
+                            <span className="text-ink">
+                              {result.missing_skills.map(humanize).join(', ')}
+                            </span>
+                          </span>
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Score */}
+                    <div className="shrink-0 lg:text-right">
+                      <div className="eyebrow">Composite score</div>
+                      <div className="mt-1 flex items-baseline gap-2 lg:justify-end">
+                        <span
+                          className={`stat-value ${isTop ? 'text-accent' : ''}`}
+                        >
+                          {(result.composite_score * 100).toFixed(0)}
+                        </span>
+                        <span className="stat-unit">/ 100</span>
+                      </div>
+                    </div>
+
+                    {/* Factor breakdown */}
+                    <div className="grid shrink-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:w-[46%] lg:grid-cols-2">
+                      <Meter
+                        label="Skill"
+                        weight={0.4}
+                        value={result.breakdown.skill_match}
+                        hint="Skill coverage and proficiency"
+                      />
+                      <Meter
+                        label="Proximity"
+                        weight={0.25}
+                        value={result.breakdown.zone_proximity}
+                        hint="Distance from the incident district"
+                      />
+                      <Meter
+                        label="Availability"
+                        weight={0.2}
+                        value={result.breakdown.availability}
+                        hint="Current availability status"
+                      />
+                      <Meter
+                        label="Workload"
+                        weight={0.15}
+                        value={result.breakdown.workload_factor}
+                        hint="Spare capacity against active tasks"
+                      />
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
+      )}
+
+      {/* ---------------------------------------------------------------- */}
+      {/* d) Team directory                                                */}
+      {/* ---------------------------------------------------------------- */}
+      <Section
+        title="Response team directory"
+        description={`${filteredTeams.length} of ${teams.length} teams shown`}
+        actions={
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-[220px]">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                className="field pl-9"
+                placeholder="Search teams, districts, skills"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                aria-label="Search teams"
+              />
             </div>
-          ))}
-        </div>
-      </div>
+
+            <select
+              className="field w-auto min-w-[150px]"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by status"
+            >
+              <option value="all">All statuses</option>
+              <option value="available">Available</option>
+              <option value="busy">Busy</option>
+              <option value="unavailable">Unavailable</option>
+            </select>
+          </div>
+        }
+      >
+        {teams.length === 0 ? (
+          <EmptyState
+            title="No teams registered"
+            description="No human response teams are recorded in the database yet."
+          />
+        ) : filteredTeams.length === 0 ? (
+          <EmptyState
+            title="No teams match your filters"
+            description="Adjust the search term or the status filter to see more teams."
+            action={
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setSearch('');
+                  setStatusFilter('all');
+                }}
+              >
+                Clear filters
+              </button>
+            }
+          />
+        ) : (
+          <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {filteredTeams.map((team) => {
+              const skills = team.skills ?? [];
+              const topSkills = skills
+                .slice()
+                .sort((a, b) => b.proficiency - a.proficiency)
+                .slice(0, 3);
+              const extra = skills.length - topSkills.length;
+
+              return (
+                <li key={team.id} className="panel-flat flex flex-col gap-3 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <h3 className="min-w-0 text-base font-semibold leading-snug text-ink">
+                      {team.name}
+                    </h3>
+                    <StatusPill
+                      tone={teamTone(team.status)}
+                      label={humanize(team.status)}
+                    />
+                  </div>
+
+                  <p className="flex items-center gap-1.5 text-sm text-ink-muted">
+                    <MapPin className="h-4 w-4 shrink-0 text-ink-faint" aria-hidden="true" />
+                    <span>{team.district || team.zone || 'District not recorded'}</span>
+                  </p>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {topSkills.map((skill) => (
+                      <Tag key={skill.skill} title={`${Math.round(skill.proficiency * 100)}% proficiency`}>
+                        {humanize(skill.skill)}{' '}
+                        <span className="ml-1 font-mono text-ink-faint">
+                          {Math.round(skill.proficiency * 100)}%
+                        </span>
+                      </Tag>
+                    ))}
+                    {extra > 0 && <Tag title={skills.slice(3).map((s) => humanize(s.skill)).join(', ')}>+{extra} more</Tag>}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Section>
+
+      {/* ---------------------------------------------------------------- */}
+      {/* e) Agent roster                                                  */}
+      {/* ---------------------------------------------------------------- */}
+      <Section
+        title="AI agent roster"
+        description="Registered agents and the capabilities each one is seeded with."
+      >
+        {agents.length === 0 ? (
+          <EmptyState
+            title="No agents registered"
+            description="No AI agents are recorded in the registry yet."
+          />
+        ) : (
+          <ul className="divide-y divide-line">
+            {agents.map((agent) => (
+              <li
+                key={agent.id}
+                className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 md:flex-row md:items-start md:justify-between md:gap-6"
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-raised text-ink-muted">
+                    <Bot className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h3 className="text-base font-semibold leading-tight text-ink">
+                        {agent.name}
+                      </h3>
+                      <StatusPill tone={agentTone(agent.status)} label={humanize(agent.status)} />
+                    </div>
+                    <p className="mt-1 text-sm text-ink-muted">{agent.role}</p>
+                    {agent.description && (
+                      <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-ink-faint">
+                        {agent.description}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 flex-wrap gap-1.5 md:max-w-[46%] md:justify-end">
+                  {(agent.capabilities ?? []).map((capability) => (
+                    <Tag key={capability}>{humanize(capability)}</Tag>
+                  ))}
+                  {(agent.capabilities ?? []).length === 0 && (
+                    <span className="text-sm text-ink-faint">No capabilities recorded</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
     </div>
   );
 };

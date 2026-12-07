@@ -1,27 +1,46 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import {
-  ShieldCheck,
-  AlertCircle,
-  ArrowRight,
-  KeyRound,
-  UserPlus,
-  Lock,
-  Mail,
-  User,
-  CheckCircle2,
-  Cpu,
-} from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, KeyRound, Lock, Mail, User, UserPlus } from 'lucide-react';
+import { AboutPopover, StatusPill } from '../components/ui';
+import { errorMessage } from '../lib/format';
+
+/* ---------------------------------------------------------------------------
+ * Demo accounts seeded by the backend. Clicking one only fills the form;
+ * the operator still has to press "Sign in".
+ * ------------------------------------------------------------------------- */
+const DEMO_ACCOUNTS: { email: string; password: string; role: string; scope: string }[] = [
+  { email: 'manager@infrasphere.bd', password: 'Demo1234!', role: 'Operations manager', scope: 'Full governance' },
+  { email: 'analyst@infrasphere.bd', password: 'Demo1234!', role: 'Infrastructure analyst', scope: 'Investigations' },
+  { email: 'admin@infrasphere.bd', password: 'Demo1234!', role: 'System administrator', scope: 'Security and policies' },
+];
+
+/** Input with a leading icon, using the shared `field` style. */
+const IconField: React.FC<
+  React.InputHTMLAttributes<HTMLInputElement> & { icon: React.ReactNode; id: string; label: string }
+> = ({ icon, id, label, ...inputProps }) => (
+  <div>
+    <label htmlFor={id} className="field-label">
+      {label}
+    </label>
+    <div className="relative">
+      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint" aria-hidden="true">
+        {icon}
+      </span>
+      {/* .field is unlayered CSS and would beat a pl-* utility, so the icon gap is set inline. */}
+      <input id={id} className="field" style={{ paddingLeft: '2.5rem', fontSize: '1rem' }} {...inputProps} />
+    </div>
+  </div>
+);
 
 export const LoginPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'signin' | 'register'>('signin');
-  
-  // Sign In State
+
+  // Sign in state
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  
-  // Register State
+
+  // Register state
   const [regFullName, setRegFullName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
@@ -30,9 +49,15 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  
+
   const { login, register } = useAuth();
   const navigate = useNavigate();
+
+  const switchTab = (tab: 'signin' | 'register') => {
+    setActiveTab(tab);
+    setError(null);
+    setSuccessMsg(null);
+  };
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,8 +67,8 @@ export const LoginPage: React.FC = () => {
     try {
       await login(email.trim(), password);
       navigate('/');
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Authentication failed. Please verify credentials.');
+    } catch (err) {
+      setError(errorMessage(err, 'Sign in failed. Check the email and password and try again.'));
     } finally {
       setIsLoading(false);
     }
@@ -60,301 +85,245 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
     try {
       await register(regEmail.trim(), regPassword, regFullName.trim(), regRole);
-      setSuccessMsg('Account registered successfully! Entering Command Center...');
+      setSuccessMsg('Account created. Opening the control room…');
       setTimeout(() => {
         navigate('/');
       }, 700);
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Registration failed. User may already exist.');
+    } catch (err) {
+      setError(errorMessage(err, 'Could not create the account. This email may already be registered.'));
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Helper to fill credentials WITHOUT auto-submitting
+  // Fills the sign-in form only; does not submit.
   const handleFillCredentials = (demoEmail: string, demoPass: string) => {
     setEmail(demoEmail);
     setPassword(demoPass);
     setError(null);
-    setSuccessMsg(`Credentials for ${demoEmail} populated in form. Click "Authenticate & Enter Command Center" to proceed.`);
+    setSuccessMsg(`Filled in ${demoEmail}. Select "Sign in" to continue.`);
   };
 
-  return (
-    <div className="min-h-screen bg-slate-950 flex flex-col justify-center items-center px-4 py-12 relative overflow-hidden text-slate-100">
-      {/* Background radial gradient glow */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[550px] h-[550px] bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute bottom-1/4 right-1/4 w-80 h-80 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
+  const tabClass = (tab: 'signin' | 'register') =>
+    `flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold transition-colors ${
+      activeTab === tab ? 'bg-surface-raised text-ink' : 'text-ink-muted hover:text-ink'
+    }`;
 
-      <div className="w-full max-w-lg relative z-10">
-        {/* Brand Header */}
-        <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 shadow-xl shadow-emerald-950/60 text-white font-extrabold text-2xl mb-3 ring-1 ring-emerald-400/30">
-            <Cpu className="w-7 h-7" />
+  return (
+    <div className="min-h-screen bg-canvas text-ink">
+      <div className="mx-auto grid min-h-screen w-full max-w-[1120px] items-center gap-10 px-4 py-10 sm:px-6 lg:grid-cols-[1fr_minmax(0,460px)] lg:gap-16">
+        {/* Left: brand and a short plain description */}
+        <div className="flex flex-col gap-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-accent text-base font-bold text-accent-ink">
+              IS
+            </div>
+            <div className="min-w-0">
+              <div className="text-xl font-bold tracking-tight text-ink">InfraSphere AI</div>
+              <div className="text-sm font-medium text-ink-faint">InfraOps BD</div>
+            </div>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            InfraSphere AI
-          </h1>
-          <div className="inline-block mt-1 px-3 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold tracking-wide">
-            InfraOps BD · National Command Center
+
+          <div className="max-w-xl">
+            <h1 className="text-3xl font-bold tracking-tight text-ink">Flood and infrastructure control room</h1>
+            <p className="mt-3 text-base leading-relaxed text-ink-muted">
+              Track incidents and river gauges across Bangladesh, investigate with AI agents, and keep every
+              recommended action behind a human approval with an audit trail.
+            </p>
           </div>
-          <p className="text-xs text-slate-400 mt-2 max-w-sm mx-auto">
-            The Intelligent Operating System for Trusted AI · Multi-Agent Crisis Governance & Real-Time Situational Awareness
-          </p>
         </div>
 
-        {/* Card Container */}
-        <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-2xl p-6 sm:p-7 shadow-2xl shadow-black/80">
-          
-          {/* Tabs: Sign In vs Register */}
-          <div className="flex border-b border-slate-800 mb-5">
+        {/* Right: sign in / register */}
+        <div className="panel w-full p-6 sm:p-7">
+          <div role="tablist" aria-label="Account" className="mb-6 flex gap-1 rounded-xl border border-line bg-surface-sunken p-1">
             <button
               type="button"
-              onClick={() => { setActiveTab('signin'); setError(null); setSuccessMsg(null); }}
-              className={`flex-1 pb-3 text-xs sm:text-sm font-semibold flex items-center justify-center space-x-2 border-b-2 transition-all ${
-                activeTab === 'signin'
-                  ? 'border-emerald-500 text-emerald-400'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
+              role="tab"
+              aria-selected={activeTab === 'signin'}
+              onClick={() => switchTab('signin')}
+              className={tabClass('signin')}
             >
-              <KeyRound className="w-4 h-4" />
-              <span>Sign In (Operator)</span>
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+              Sign in
             </button>
             <button
               type="button"
-              onClick={() => { setActiveTab('register'); setError(null); setSuccessMsg(null); }}
-              className={`flex-1 pb-3 text-xs sm:text-sm font-semibold flex items-center justify-center space-x-2 border-b-2 transition-all ${
-                activeTab === 'register'
-                  ? 'border-teal-500 text-teal-400'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
+              role="tab"
+              aria-selected={activeTab === 'register'}
+              onClick={() => switchTab('register')}
+              className={tabClass('register')}
             >
-              <UserPlus className="w-4 h-4" />
-              <span>Register New Operator</span>
+              <UserPlus className="h-4 w-4" aria-hidden="true" />
+              Create account
             </button>
           </div>
 
-          {/* Feedback Alerts */}
+          {/* Feedback */}
           {error && (
-            <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg flex items-start space-x-2 text-xs text-red-300 animate-fadeIn">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+            <div
+              role="alert"
+              className="mb-5 flex items-start gap-3 rounded-xl border border-status-bad/40 bg-status-bad-soft px-4 py-3 text-sm text-ink"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-status-bad" aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
-
           {successMsg && (
-            <div className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg flex items-start space-x-2 text-xs text-emerald-300 animate-fadeIn">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+            <div
+              role="status"
+              className="mb-5 flex items-start gap-3 rounded-xl border border-status-good/40 bg-status-good-soft px-4 py-3 text-sm text-ink"
+            >
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-status-good" aria-hidden="true" />
               <span>{successMsg}</span>
             </div>
           )}
 
-          {/* SIGN IN FORM */}
           {activeTab === 'signin' && (
             <div>
+              <h2 className="section-title">Sign in</h2>
+              <p className="meta-text mt-1 mb-5">Use your operator email and password.</p>
+
               <form onSubmit={handleSignIn} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                    Operator Email
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="e.g. manager@infrasphere.bd"
-                      required
-                      autoComplete="username"
-                      className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                    Password
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter operator password"
-                      required
-                      autoComplete="current-password"
-                      className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-semibold py-2.5 rounded-lg text-sm transition-all flex items-center justify-center space-x-2 shadow-lg shadow-emerald-950/50 disabled:opacity-50 cursor-pointer"
-                >
-                  <span>{isLoading ? 'Verifying Credentials...' : 'Authenticate & Enter Command Center'}</span>
-                  <ArrowRight className="w-4 h-4" />
+                <IconField
+                  id="login-email"
+                  label="Email"
+                  icon={<Mail className="h-4 w-4" />}
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="manager@infrasphere.bd"
+                  required
+                  autoComplete="username"
+                />
+                <IconField
+                  id="login-password"
+                  label="Password"
+                  icon={<Lock className="h-4 w-4" />}
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Your password"
+                  required
+                  autoComplete="current-password"
+                />
+                <button type="submit" disabled={isLoading} className="btn btn-primary w-full">
+                  {isLoading ? 'Signing in…' : 'Sign in'}
+                  {!isLoading && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
                 </button>
               </form>
 
-              {/* DEMO CREDENTIAL POPULATOR (FILLS FORM ONLY - NO 1-CLICK BYPASS) */}
-              <div className="mt-6 pt-5 border-t border-slate-800">
-                <div className="flex items-center justify-between text-xs text-slate-400 mb-2.5">
-                  <span className="font-semibold uppercase tracking-wider text-[11px] text-slate-400">
-                    Pre-Seeded Demo Profiles (Click to Fill Form)
-                  </span>
-                  <span className="text-[10px] text-slate-500">Requires Click to Sign In</span>
+              {/* Demo accounts: fill the form only */}
+              <div className="mt-7 border-t border-line pt-5">
+                <div className="mb-3">
+                  <h3 className="text-sm font-semibold text-ink">Demo accounts</h3>
+                  <p className="meta-text mt-1">
+                    Select one to fill the form, then press Sign in. All use the password{' '}
+                    <code className="text-ink">Demo1234!</code>
+                  </p>
                 </div>
-                
-                <div className="grid grid-cols-1 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleFillCredentials('manager@infrasphere.bd', 'Demo1234!')}
-                    className="flex items-center justify-between p-2.5 bg-slate-950/70 hover:bg-slate-800/80 border border-slate-800 hover:border-emerald-500/40 rounded-lg text-left transition-colors cursor-pointer group"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-slate-200 group-hover:text-emerald-400 transition-colors">
-                        Operations Manager (Full Governance)
-                      </div>
-                      <div className="text-[11px] text-slate-500 font-mono">manager@infrasphere.bd · Pass: Demo1234!</div>
-                    </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-medium border border-emerald-500/20 whitespace-nowrap">
-                      Fill Credentials
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleFillCredentials('analyst@infrasphere.bd', 'Demo1234!')}
-                    className="flex items-center justify-between p-2.5 bg-slate-950/70 hover:bg-slate-800/80 border border-slate-800 hover:border-blue-500/40 rounded-lg text-left transition-colors cursor-pointer group"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-slate-200 group-hover:text-blue-400 transition-colors">
-                        Infrastructure Analyst (Investigations)
-                      </div>
-                      <div className="text-[11px] text-slate-500 font-mono">analyst@infrasphere.bd · Pass: Demo1234!</div>
-                    </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 font-medium border border-blue-500/20 whitespace-nowrap">
-                      Fill Credentials
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleFillCredentials('admin@infrasphere.bd', 'Demo1234!')}
-                    className="flex items-center justify-between p-2.5 bg-slate-950/70 hover:bg-slate-800/80 border border-slate-800 hover:border-purple-500/40 rounded-lg text-left transition-colors cursor-pointer group"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-slate-200 group-hover:text-purple-400 transition-colors">
-                        System Administrator (Security & Policies)
-                      </div>
-                      <div className="text-[11px] text-slate-500 font-mono">admin@infrasphere.bd · Pass: Demo1234!</div>
-                    </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-purple-500/10 text-purple-400 font-medium border border-purple-500/20 whitespace-nowrap">
-                      Fill Credentials
-                    </span>
-                  </button>
-                </div>
+                <ul className="flex flex-col gap-2">
+                  {DEMO_ACCOUNTS.map((acct) => (
+                    <li key={acct.email}>
+                      <button
+                        type="button"
+                        onClick={() => handleFillCredentials(acct.email, acct.password)}
+                        className={`flex min-h-[44px] w-full items-center justify-between gap-3 rounded-lg border px-4 py-3 text-left transition-colors hover:border-line-strong hover:bg-surface-raised ${
+                          email === acct.email ? 'border-accent/60 bg-surface-raised' : 'border-line bg-surface-sunken'
+                        }`}
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-sm font-semibold text-ink">
+                            {acct.role} <span className="font-normal text-ink-muted">· {acct.scope}</span>
+                          </span>
+                          <span className="block truncate font-mono text-xs text-ink-faint">{acct.email}</span>
+                        </span>
+                        {email === acct.email ? (
+                          <StatusPill tone="accent" label="Filled" />
+                        ) : (
+                          <span className="shrink-0 text-sm font-medium text-accent">Fill</span>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
             </div>
           )}
 
-          {/* REGISTER NEW OPERATOR FORM */}
           {activeTab === 'register' && (
-            <form onSubmit={handleRegister} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                  Full Name
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                  <input
-                    type="text"
-                    value={regFullName}
-                    onChange={(e) => setRegFullName(e.target.value)}
-                    placeholder="e.g. Dr. Tanvir Ahmed"
-                    required
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors"
-                  />
+            <div>
+              <h2 className="section-title">Create an operator account</h2>
+              <p className="meta-text mt-1 mb-5">You will be signed in right after the account is created.</p>
+
+              <form onSubmit={handleRegister} className="space-y-4">
+                <IconField
+                  id="reg-name"
+                  label="Full name"
+                  icon={<User className="h-4 w-4" />}
+                  type="text"
+                  value={regFullName}
+                  onChange={(e) => setRegFullName(e.target.value)}
+                  placeholder="Dr. Tanvir Ahmed"
+                  required
+                  autoComplete="name"
+                />
+                <IconField
+                  id="reg-email"
+                  label="Work email"
+                  icon={<Mail className="h-4 w-4" />}
+                  type="email"
+                  value={regEmail}
+                  onChange={(e) => setRegEmail(e.target.value)}
+                  placeholder="tanvir@pwd.gov.bd"
+                  required
+                  autoComplete="email"
+                />
+                <IconField
+                  id="reg-password"
+                  label="Password"
+                  icon={<Lock className="h-4 w-4" />}
+                  type="password"
+                  value={regPassword}
+                  onChange={(e) => setRegPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                />
+                <div>
+                  <label htmlFor="reg-role" className="field-label">
+                    Role
+                  </label>
+                  <select
+                    id="reg-role"
+                    value={regRole}
+                    onChange={(e) => setRegRole(e.target.value)}
+                    className="field"
+                    style={{ fontSize: '1rem' }}
+                  >
+                    <option value="analyst">Infrastructure analyst (assessments and knowledge queries)</option>
+                    <option value="manager">Operations manager (incident response and approvals)</option>
+                    <option value="field_coordinator">Field coordinator (dispatch and team tracking)</option>
+                    <option value="ai_auditor">AI auditor (model governance and safety audits)</option>
+                  </select>
                 </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                  Official Email Address
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                  <input
-                    type="email"
-                    value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
-                    placeholder="e.g. tanvir@pwd.gov.bd"
-                    required
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                  Password (min 6 characters)
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                  <input
-                    type="password"
-                    value={regPassword}
-                    onChange={(e) => setRegPassword(e.target.value)}
-                    placeholder="Choose a strong password"
-                    required
-                    minLength={6}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                  Operational Duty Role
-                </label>
-                <select
-                  value={regRole}
-                  onChange={(e) => setRegRole(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition-colors"
-                >
-                  <option value="analyst">Infrastructure Analyst (Assessments & RAG Query)</option>
-                  <option value="manager">Operations Manager (Incident Response & Action Approval)</option>
-                  <option value="field_coordinator">Field Coordinator (Dispatch & Team Tracking)</option>
-                  <option value="ai_auditor">AI Auditor (Model Governance & Safety Audits)</option>
-                </select>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isLoading}
-                className="w-full bg-teal-600 hover:bg-teal-500 active:bg-teal-700 text-white font-semibold py-2.5 rounded-lg text-sm transition-all flex items-center justify-center space-x-2 shadow-lg shadow-teal-950/50 disabled:opacity-50 cursor-pointer"
-              >
-                <span>{isLoading ? 'Registering Operator...' : 'Create Secure Operator Account'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </form>
+                <button type="submit" disabled={isLoading} className="btn btn-primary w-full">
+                  {isLoading ? 'Creating account…' : 'Create account'}
+                  {!isLoading && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
+                </button>
+              </form>
+            </div>
           )}
 
-          {/* Security & Compliance Banner */}
-          <div className="mt-5 pt-4 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
-            <div className="flex items-center space-x-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Role-Based Access Control (RBAC)</span>
-            </div>
-            <span>TLS / JWT Encrypted</span>
+          <div className="mt-6 flex justify-end border-t border-line pt-4">
+            <AboutPopover label="About InfraSphere AI" title="About InfraSphere AI">
+              <p>
+                Access is role-based (RBAC). Sessions use signed JWT tokens over TLS. Each role sees only the
+                pages and actions it is allowed to use.
+              </p>
+              <p>AI answers and recommendations are generated with Google Gemini.</p>
+            </AboutPopover>
           </div>
-        </div>
-
-        {/* Footer Credit */}
-        <div className="text-center mt-6 text-xs text-slate-500">
-          InfraSphere AI · National Infrastructure Resilience · Powered by Google Gemini
         </div>
       </div>
     </div>

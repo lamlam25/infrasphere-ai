@@ -1,91 +1,192 @@
-import React, { useEffect, useMemo, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import {
-  AlertTriangle,
-  Radio,
-  Bot,
-  ShieldCheck,
-  ArrowRight,
-  MapPin,
-  Droplets,
-  Activity,
-  Layers
-} from 'lucide-react';
+import { AlertTriangle, ArrowRight } from 'lucide-react';
 import L from 'leaflet';
 import { incidentsApi, dataSourcesApi, metricsApi, auditApi } from '../services/api';
 import type { Incident, StationObservation } from '../types';
+import {
+  PageContainer,
+  PageHeader,
+  Section,
+  StatusPill,
+  LoadingState,
+  EmptyState,
+  ErrorState,
+  AboutPopover,
+  AlertStrip,
+} from '../components/ui';
+import { humanize, errorMessage } from '../lib/format';
+
+/* ---------------------------------------------------------------------------
+ * Types for the endpoints this page reads.
+ * ------------------------------------------------------------------------- */
+
+interface OverviewMetrics {
+  incidents?: { total?: number; critical?: number; high?: number };
+  agents?: { active?: number; total?: number; runs_circuit_broken?: number };
+  stations?: { distinct_stations?: number };
+}
+
+interface AuditVerify {
+  verified?: boolean;
+  events_checked?: number;
+}
+
+type Loadable<T> =
+  | { state: 'loading' }
+  | { state: 'ok'; data: T }
+  | { state: 'error'; reason: string };
+
+/* ---------------------------------------------------------------------------
+ * Display helpers — pure presentation.
+ * ------------------------------------------------------------------------- */
+
+const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+
+/** Escape a value before interpolating it into Leaflet popup HTML. */
+function esc(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** Margin to danger level in metres: positive = above danger. */
+function gaugeMargin(s: StationObservation): number {
+  return s.level - s.danger_level;
+}
+
+function gaugeStatus(s: StationObservation): { tone: 'bad' | 'warn' | 'good'; label: string } {
+  const m = gaugeMargin(s);
+  if (m >= 0) return { tone: 'bad', label: 'Above danger' };
+  if (m > -0.5) return { tone: 'warn', label: 'Near danger' };
+  return { tone: 'good', label: 'Below danger' };
+}
+
+function marginText(s: StationObservation): string {
+  const m = gaugeMargin(s);
+  const unit = s.unit || 'm';
+  return m >= 0 ? `+${m.toFixed(2)} ${unit} above` : `${Math.abs(m).toFixed(2)} ${unit} below`;
+}
+
+const pinIcon = (cls: string) =>
+  L.divIcon({
+    className: '',
+    html: `<span class="map-pin ${cls}"></span>`,
+    iconSize: [14, 14],
+    iconAnchor: [7, 7],
+  });
+
+const WORKSPACES: { to: string; name: string; text: string }[] = [
+  { to: '/secureai', name: 'SecureAI', text: 'Test incoming reports against prompt-injection and tool-misuse rules.' },
+  { to: '/knowledge', name: 'Knowledge Grid', text: 'Ask questions of the operational guidelines and see the cited sources.' },
+  { to: '/workforce', name: 'WorkforceOS', text: 'Match response teams and AI agents to an incident.' },
+  { to: '/agentops', name: 'AgentOps', text: 'Watch agent runs, their limits and circuit breakers.' },
+  { to: '/approvals', name: 'Approvals', text: 'Review AI recommendations that need a human decision.' },
+  { to: '/audit', name: 'Audit', text: 'Check the hash-linked record of every recorded action.' },
+];
+
+/* ---------------------------------------------------------------------------
+ * Page
+ * ------------------------------------------------------------------------- */
 
 export const OverviewPage: React.FC = () => {
-  const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [stations, setStations] = useState<StationObservation[]>([]);
-  const [metrics, setMetrics] = useState<any>(null);
-  const [auditStatus, setAuditStatus] = useState<string>('—');
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [incidentsRes, setIncidentsRes] = useState<Loadable<Incident[]>>({ state: 'loading' });
+  const [stationsRes, setStationsRes] = useState<Loadable<StationObservation[]>>({ state: 'loading' });
+  const [metricsRes, setMetricsRes] = useState<Loadable<OverviewMetrics>>({ state: 'loading' });
+  const [auditRes, setAuditRes] = useState<Loadable<AuditVerify>>({ state: 'loading' });
+  const [reloadKey, setReloadKey] = useState(0);
+
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const navigate = useNavigate();
 
+  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
+
+  // Each endpoint loads independently so one failure does not blank the others.
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [incRes, stnRes, metRes, auditRes] = await Promise.all([
-          incidentsApi.list(),
-          dataSourcesApi.listStations(),
-          metricsApi.getOverview(),
-          auditApi.verifyChain(),
-        ]);
-        setIncidents(incRes);
-        setStations(stnRes);
-        setMetrics(metRes);
-        setAuditStatus(
-          auditRes?.verified === true
-            ? '100% Intact'
-            : auditRes?.verified === false
-              ? 'Compromised'
-              : 'Unverified'
-        );
-        setError(null);
-      } catch (err: any) {
-        setError(
-          err?.response?.data?.detail ||
-          err?.message ||
-          'Failed to load overview data from the backend.'
-        );
-      } finally {
-        setIsLoading(false);
-      }
+    let cancelled = false;
+    setIncidentsRes({ state: 'loading' });
+    setStationsRes({ state: 'loading' });
+    setMetricsRes({ state: 'loading' });
+    setAuditRes({ state: 'loading' });
+
+    Promise.allSettled([
+      incidentsApi.list(),
+      dataSourcesApi.listStations(),
+      metricsApi.getOverview(),
+      auditApi.verifyChain(),
+    ]).then(([inc, stn, met, aud]) => {
+      if (cancelled) return;
+      setIncidentsRes(
+        inc.status === 'fulfilled'
+          ? { state: 'ok', data: Array.isArray(inc.value) ? inc.value : [] }
+          : { state: 'error', reason: errorMessage(inc.reason, 'Could not load incidents.') }
+      );
+      setStationsRes(
+        stn.status === 'fulfilled'
+          ? { state: 'ok', data: Array.isArray(stn.value) ? stn.value : [] }
+          : { state: 'error', reason: errorMessage(stn.reason, 'Could not load river gauge readings.') }
+      );
+      setMetricsRes(
+        met.status === 'fulfilled'
+          ? { state: 'ok', data: (met.value ?? {}) as OverviewMetrics }
+          : { state: 'error', reason: errorMessage(met.reason, 'Could not load summary metrics.') }
+      );
+      setAuditRes(
+        aud.status === 'fulfilled'
+          ? { state: 'ok', data: (aud.value ?? {}) as AuditVerify }
+          : { state: 'error', reason: errorMessage(aud.reason, 'Could not verify the audit chain.') }
+      );
+    });
+
+    return () => {
+      cancelled = true;
     };
-    fetchData();
-  }, []);
+  }, [reloadKey]);
 
-  // Initialize and update Leaflet Map
+  const incidents = useMemo(
+    () => (incidentsRes.state === 'ok' ? incidentsRes.data : []),
+    [incidentsRes]
+  );
+  const stations = useMemo(
+    () => (stationsRes.state === 'ok' ? stationsRes.data : []),
+    [stationsRes]
+  );
+  const metrics = metricsRes.state === 'ok' ? metricsRes.data : null;
+
+  /* -- Leaflet map ------------------------------------------------------- */
+
   useEffect(() => {
-    if (!mapContainerRef.current) return;
+    const container = mapContainerRef.current;
+    if (!container) return;
 
-    // Clean up existing map instance or dangling leaflet ID
+    // Clean up an existing map instance or a dangling leaflet id (StrictMode double-init).
     if (mapInstanceRef.current) {
       try {
         mapInstanceRef.current.remove();
-      } catch (e) {
+      } catch {
         // ignore
       }
       mapInstanceRef.current = null;
     }
-
-    if ((mapContainerRef.current as any)._leaflet_id) {
-      delete (mapContainerRef.current as any)._leaflet_id;
+    if ((container as any)._leaflet_id) {
+      delete (container as any)._leaflet_id;
     }
 
-    // Initialize map centered on Bangladesh
-    const map = L.map(mapContainerRef.current, {
+    const map = L.map(container, {
       center: [23.85, 90.35],
       zoom: 7,
       zoomControl: true,
       scrollWheelZoom: false,
     });
 
-    // High reliability OpenStreetMap standard tile layer
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap contributors',
       maxZoom: 18,
@@ -93,83 +194,75 @@ export const OverviewPage: React.FC = () => {
 
     mapInstanceRef.current = map;
 
-    const createIcon = (color: string) =>
-      L.divIcon({
-        className: 'custom-leaflet-icon',
-        html: `<div style="background-color: ${color}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #ffffff; box-shadow: 0 0 8px ${color};"></div>`,
-        iconSize: [14, 14],
-        iconAnchor: [7, 7],
-      });
+    const criticalIcon = pinIcon('map-pin-bad');
+    const incidentIcon = pinIcon('map-pin-warn');
+    const gaugeIcon = pinIcon('map-pin-gauge');
+    const gaugeBadIcon = pinIcon('map-pin-gauge-bad');
 
-    const redIcon = createIcon('#ef4444');
-    const orangeIcon = createIcon('#f97316');
-    const blueIcon = createIcon('#2563eb');
-
-    // Add incidents markers
-    incidents.slice(0, 35).forEach((inc) => {
-      const isCritical = inc.severity === 'critical';
+    incidents.forEach((inc) => {
       if (inc.latitude == null || inc.longitude == null) return;
-      const marker = L.marker([inc.latitude, inc.longitude], {
-        icon: isCritical ? redIcon : orangeIcon,
-      }).addTo(map);
-
-      marker.bindPopup(`
-        <div style="font-family: sans-serif; font-size: 11px; color: #0f172a; max-width: 220px;">
-          <div style="font-weight: bold; color: #0284c7;">${inc.id}: ${inc.district}</div>
-          <div style="margin-top: 3px; color: #334155; font-weight: 500;">${inc.title}</div>
-          <div style="margin-top: 4px; font-weight: bold; text-transform: uppercase; color: ${
-            isCritical ? '#dc2626' : '#ea580c'
-          };">Severity: ${inc.severity}</div>
-          <div style="margin-top: 6px; padding-top: 4px; border-top: 1px solid #e2e8f0;">
-            <a href="#" data-incident-id="${inc.id}" class="js-incident-link" style="color: #059669; font-weight: bold; text-decoration: underline;">Investigate Incident →</a>
-          </div>
-        </div>
-      `);
+      const isCritical = inc.severity === 'critical';
+      L.marker([inc.latitude, inc.longitude], {
+        icon: isCritical ? criticalIcon : incidentIcon,
+        title: `${inc.id}: ${inc.title}`,
+      })
+        .addTo(map)
+        .bindPopup(
+          `<div style="max-width:240px">
+            <div style="font-family:var(--font-mono);font-size:13px;opacity:.75">${esc(inc.id)}</div>
+            <div style="font-weight:600;margin-top:2px">${esc(inc.title)}</div>
+            <div style="margin-top:4px">${esc(inc.district ?? 'District not recorded')} · Severity: ${esc(humanize(inc.severity))}</div>
+            <div style="margin-top:8px">
+              <a href="#" class="map-popup-link js-incident-link" data-incident-id="${esc(inc.id)}">Open investigation &rarr;</a>
+            </div>
+          </div>`
+        );
     });
 
-    // Add river stations — coordinates come from the FFWC gauge record itself.
     stations.forEach((stn) => {
       if (stn.latitude == null || stn.longitude == null) return;
-      const isOver = stn.level >= stn.danger_level;
-
-      const marker = L.marker([stn.latitude, stn.longitude], { icon: blueIcon }).addTo(map);
-      marker.bindPopup(`
-        <div style="font-family: sans-serif; font-size: 11px; color: #0f172a;">
-          <div style="font-weight: bold; color: #1e40af;">${stn.station_name} (${stn.district})</div>
-          <div style="margin-top: 3px;">Water Level: <strong>${stn.level.toFixed(2)}${stn.unit}</strong></div>
-          <div style="color: ${isOver ? '#dc2626' : '#64748b'}; font-weight: bold;">
-            Danger Level: ${stn.danger_level.toFixed(2)}${stn.unit} ${isOver ? '(ALERT - ABOVE DANGER)' : ''}
-          </div>
-        </div>
-      `);
+      const status = gaugeStatus(stn);
+      const unit = stn.unit || 'm';
+      L.marker([stn.latitude, stn.longitude], {
+        icon: status.tone === 'bad' ? gaugeBadIcon : gaugeIcon,
+        title: stn.station_name,
+      })
+        .addTo(map)
+        .bindPopup(
+          `<div style="max-width:240px">
+            <div style="font-weight:600">${esc(stn.station_name)}</div>
+            <div style="opacity:.75">${esc(stn.district)} · river gauge</div>
+            <div style="margin-top:6px">Water level: <strong>${esc(stn.level.toFixed(2))} ${esc(unit)}</strong></div>
+            <div>Danger level: ${esc(stn.danger_level.toFixed(2))} ${esc(unit)}</div>
+            <div style="margin-top:4px;font-weight:600">${esc(status.label)} (${esc(marginText(stn))})</div>
+          </div>`
+        );
     });
 
     // Route popup links through the SPA router instead of a full page reload.
     const handlePopupLink = (event: MouseEvent) => {
-      const target = (event.target as HTMLElement)?.closest(
-        '.js-incident-link'
-      ) as HTMLAnchorElement | null;
+      const target = (event.target as HTMLElement)?.closest('.js-incident-link') as HTMLAnchorElement | null;
       if (!target) return;
       event.preventDefault();
       const incidentId = target.getAttribute('data-incident-id');
-      if (incidentId) {
-        navigate(`/incidents/${incidentId}`);
-      }
+      if (incidentId) navigate(`/incidents/${incidentId}`);
     };
-    mapContainerRef.current.addEventListener('click', handlePopupLink);
+    container.addEventListener('click', handlePopupLink);
 
-    // Invalidate size once DOM container is laid out
-    const timer1 = setTimeout(() => map.invalidateSize(), 150);
-    const timer2 = setTimeout(() => map.invalidateSize(), 600);
+    const resize = () => map.invalidateSize();
+    window.addEventListener('resize', resize);
+    const timer1 = setTimeout(resize, 150);
+    const timer2 = setTimeout(resize, 600);
 
     return () => {
       clearTimeout(timer1);
       clearTimeout(timer2);
-      mapContainerRef.current?.removeEventListener('click', handlePopupLink);
+      window.removeEventListener('resize', resize);
+      container.removeEventListener('click', handlePopupLink);
       if (mapInstanceRef.current) {
         try {
           mapInstanceRef.current.remove();
-        } catch (e) {
+        } catch {
           // ignore
         }
         mapInstanceRef.current = null;
@@ -177,281 +270,368 @@ export const OverviewPage: React.FC = () => {
     };
   }, [incidents, stations, navigate]);
 
-  // Highest severity incident drives the headline callout. Derived from the
-  // database rather than pinned to a fixed incident id.
+  /* -- Derived view data ------------------------------------------------- */
+
+  // Highest-severity incident drives the alert strip (derived from data, not pinned).
   const flagshipIncident = useMemo(() => {
     if (incidents.length === 0) return null;
-    const severityRank: Record<string, number> = {
-      critical: 4,
-      high: 3,
-      medium: 2,
-      low: 1,
-    };
     return [...incidents].sort(
-      (a, b) =>
-        (severityRank[b.severity] ?? 0) - (severityRank[a.severity] ?? 0)
+      (a, b) => (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0)
     )[0];
   }, [incidents]);
 
-  const overDangerStations = useMemo(
-    () => stations.filter((s) => s.level >= s.danger_level),
+  const sortedStations = useMemo(
+    () =>
+      [...stations].sort((a, b) => {
+        const aOver = gaugeMargin(a) >= 0 ? 1 : 0;
+        const bOver = gaugeMargin(b) >= 0 ? 1 : 0;
+        if (aOver !== bOver) return bOver - aOver;
+        // Then closest to (or furthest above) danger first.
+        return gaugeMargin(b) - gaugeMargin(a);
+      }),
     [stations]
   );
 
+  const aboveDangerCount = useMemo(
+    () => stations.filter((s) => gaugeMargin(s) >= 0).length,
+    [stations]
+  );
+
+  const incidentsOnMap = incidents.filter((i) => i.latitude != null && i.longitude != null).length;
+  const gaugesOnMap = stations.filter((s) => s.latitude != null && s.longitude != null).length;
+
+  const retryButton = (
+    <button type="button" className="btn btn-secondary" onClick={reload}>
+      Try again
+    </button>
+  );
+
+  /* -- Stats ------------------------------------------------------------- */
+
+  const highOrCritical =
+    metrics?.incidents
+      ? (metrics.incidents.critical ?? 0) + (metrics.incidents.high ?? 0)
+      : incidents.filter((i) => i.severity === 'critical' || i.severity === 'high').length;
+
+  const stats: { label: string; value: React.ReactNode; sub: string; loading: boolean }[] = [
+    {
+      label: 'Total incidents',
+      loading: incidentsRes.state === 'loading' && metricsRes.state === 'loading',
+      value:
+        metrics?.incidents?.total ?? (incidentsRes.state === 'ok' ? incidents.length : '—'),
+      sub:
+        metrics?.incidents || incidentsRes.state === 'ok'
+          ? `${highOrCritical} high or critical`
+          : 'Incidents could not be loaded',
+    },
+    {
+      label: 'River gauges',
+      loading: stationsRes.state === 'loading',
+      value:
+        stationsRes.state === 'ok'
+          ? stations.length
+          : metrics?.stations?.distinct_stations ?? '—',
+      sub:
+        stationsRes.state === 'ok'
+          ? `${aboveDangerCount} above danger level`
+          : 'Gauge readings could not be loaded',
+    },
+    {
+      label: 'Active agents',
+      loading: metricsRes.state === 'loading',
+      value: metrics?.agents?.active ?? '—',
+      sub: metrics?.agents
+        ? `${plural(metrics.agents.runs_circuit_broken ?? 0, 'run')} stopped by a circuit breaker`
+        : 'Agent metrics could not be loaded',
+    },
+    {
+      label: 'Audit chain',
+      loading: auditRes.state === 'loading',
+      value:
+        auditRes.state === 'ok'
+          ? auditRes.data.verified === true
+            ? 'Intact'
+            : auditRes.data.verified === false
+              ? 'Broken'
+              : 'Not verified'
+          : 'Not verified',
+      sub:
+        auditRes.state === 'ok'
+          ? typeof auditRes.data.events_checked === 'number'
+            ? `${plural(auditRes.data.events_checked, 'event')} checked`
+            : 'Verification returned no event count'
+          : 'Verification request failed',
+    },
+  ];
+
+  const auditBroken = auditRes.state === 'ok' && auditRes.data.verified === false;
+
+  /* -- Render ------------------------------------------------------------ */
+
   return (
-    <div className="space-y-6">
-      {error && (
-        <div className="p-4 rounded-xl bg-red-950/30 border border-red-500/40 text-red-200 text-xs flex items-start gap-3">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
-          <div>
-            <div className="font-semibold text-red-300 mb-0.5">
-              Could not load overview data
-            </div>
-            <div className="text-red-200/80">{error}</div>
-          </div>
-        </div>
+    <PageContainer>
+      <PageHeader
+        eyebrow="Monitor"
+        title="Overview"
+        description="Where incidents are, which rivers are above danger level, and the state of agents and the audit chain."
+        actions={
+          <>
+            <AboutPopover title="About this page">
+              <p>
+                Incidents and their locations come from the incident database. Most incidents in
+                this deployment are synthetic demo data.
+              </p>
+              <p>
+                River gauge readings come from the FFWC (Flood Forecasting and Warning Centre)
+                feed. Only the latest reading per gauge is shown, compared with that gauge's
+                danger level. "Near danger" means within 0.5 m below it.
+              </p>
+              <p>
+                Map pins: round red is a critical incident, round amber any other incident,
+                square teal a river gauge, square red a gauge above danger level.
+              </p>
+              <p>
+                The audit chain is SHA-256 hash-linked: each event's hash includes the previous
+                one, so editing any past event breaks the chain. "Intact" means the server
+                re-checked every event on this page load.
+              </p>
+              <p>
+                "Runs stopped by a circuit breaker" counts agent runs that ended because a
+                breaker limit was hit. It is not the live state of each breaker; see AgentOps
+                for that.
+              </p>
+            </AboutPopover>
+            <Link to="/incidents" className="btn btn-secondary gap-2">
+              <span>View incidents</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </>
+        }
+      />
+
+      {/* Highest-severity incident: slim strip */}
+      {flagshipIncident && (
+        <AlertStrip
+          tone={flagshipIncident.severity === 'critical' ? 'bad' : 'warn'}
+          icon={<AlertTriangle className="h-5 w-5" aria-hidden="true" />}
+          action={
+            <Link to={`/incidents/${flagshipIncident.id}`} className="btn btn-primary gap-2 whitespace-nowrap">
+              <span>Launch Investigation Cockpit</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          }
+        >
+          <p className="text-base leading-snug">
+            <span className="font-semibold">{humanize(flagshipIncident.severity)}</span>
+            <span className="text-ink-faint"> · </span>
+            <span className="font-mono text-sm">{flagshipIncident.id}</span>
+            <span className="text-ink-faint"> · </span>
+            <span className="font-semibold">{flagshipIncident.title}</span>
+            {flagshipIncident.district && (
+              <span className="text-ink-muted"> — {flagshipIncident.district}</span>
+            )}
+          </p>
+          {aboveDangerCount > 0 && (
+            <p className="mt-0.5 text-sm text-ink-muted">
+              {plural(aboveDangerCount, 'river gauge')} above danger level
+            </p>
+          )}
+        </AlertStrip>
       )}
 
-      {isLoading && (
-        <div className="p-8 rounded-xl bg-slate-900 border border-slate-800 text-center">
-          <div className="w-6 h-6 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
-          <div className="text-xs text-slate-400">Loading live operational data…</div>
-        </div>
+      {auditBroken && (
+        <AlertStrip
+          tone="bad"
+          icon={<AlertTriangle className="h-5 w-5" aria-hidden="true" />}
+          action={
+            <Link to="/audit" className="btn btn-secondary">
+              Open audit
+            </Link>
+          }
+        >
+          The audit chain failed verification. A recorded event may have been changed.
+        </AlertStrip>
       )}
-      {/* Top Banner / Highest Severity Incident Callout */}
-      {flagshipIncident && (
-        <div className="p-5 rounded-2xl bg-gradient-to-r from-emerald-950/60 via-slate-900 to-slate-900 border border-emerald-500/30 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
-          <div className="space-y-1">
-            <div className="inline-flex items-center space-x-2 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-xs font-semibold uppercase tracking-wider">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-              <span>Highest Severity Incident</span>
-            </div>
-            <h2 className="text-lg font-bold text-white">
-              {flagshipIncident.id}: {flagshipIncident.title}
-            </h2>
-            <p className="text-xs text-slate-300 max-w-2xl">
-              {flagshipIncident.description ||
-                'Multi-agent investigation workflow is primed with SecureAI defense, RAG citations, risk scoring, and workforce orchestration.'}
-            </p>
-            {overDangerStations.length > 0 && (
-              <p className="text-[11px] text-amber-400 font-medium">
-                {overDangerStations.length} river gauge
-                {overDangerStations.length === 1 ? '' : 's'} above danger level:{' '}
-                {overDangerStations.map((s) => s.station_id).join(', ')}
-              </p>
+
+      {/* Four stats, one compact row */}
+      <section className="panel grid grid-cols-2 lg:grid-cols-4" aria-label="Summary">
+        {stats.map((stat, i) => (
+          <div
+            key={stat.label}
+            className={`min-w-0 px-6 py-5 ${i % 2 === 1 ? 'border-l border-line' : ''} ${
+              i >= 2 ? 'border-t border-line lg:border-t-0' : ''
+            } ${i === 2 ? 'lg:border-l' : ''}`}
+          >
+            <div className="eyebrow mb-2">{stat.label}</div>
+            {stat.loading ? (
+              <>
+                <div className="h-9 w-20 animate-pulse rounded-md bg-surface-raised" aria-hidden="true" />
+                <p className="meta-text mt-2">Loading…</p>
+              </>
+            ) : (
+              <>
+                <div className="stat-value truncate">{stat.value}</div>
+                <p className="meta-text mt-1">{stat.sub}</p>
+              </>
             )}
           </div>
-          <Link
-            to={`/incidents/${flagshipIncident.id}`}
-            className="shrink-0 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-2 transition-all shadow-lg shadow-emerald-900/40"
-          >
-            <span>Launch Investigation Cockpit</span>
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-        </div>
+        ))}
+      </section>
+
+      {(metricsRes.state === 'error' || auditRes.state === 'error') && (
+        <ErrorState
+          title="Some summary figures are missing"
+          reason={[
+            metricsRes.state === 'error' ? `Metrics: ${metricsRes.reason}` : null,
+            auditRes.state === 'error' ? `Audit verification: ${auditRes.reason}` : null,
+          ]
+            .filter(Boolean)
+            .join(' ')}
+          action={retryButton}
+        />
       )}
 
-      {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
-          <div>
-            <div className="text-xs text-slate-400 font-medium">Total Incidents</div>
-            <div className="text-2xl font-bold text-white mt-1">
-              {metrics?.incidents?.total ?? incidents.length}
-            </div>
-            <div className="text-[11px] text-red-400 font-medium mt-0.5">
-              {(metrics?.incidents?.critical ?? 0) +
-                (metrics?.incidents?.high ?? 0)}{' '}
-              High / Critical Severity
-            </div>
-          </div>
-          <div className="p-3 bg-red-500/10 text-red-400 rounded-lg">
-            <AlertTriangle className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
-          <div>
-            <div className="text-xs text-slate-400 font-medium">FFWC River Stations</div>
-            <div className="text-2xl font-bold text-white mt-1">
-              {metrics?.stations?.distinct_stations ?? stations.length}
-            </div>
-            <div className="text-[11px] text-amber-400 font-medium mt-0.5">
-              {stations.filter((s) => s.level > s.danger_level).length} Gauge
-              {stations.filter((s) => s.level > s.danger_level).length === 1 ? '' : 's'} Above
-              Danger Level
-            </div>
-          </div>
-          <div className="p-3 bg-blue-500/10 text-blue-400 rounded-lg">
-            <Droplets className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
-          <div>
-            <div className="text-xs text-slate-400 font-medium">Multi-Agent Roster</div>
-            <div className="text-2xl font-bold text-white mt-1">
-              {metrics?.agents?.active ?? 0} Active
-            </div>
-            <div className="text-[11px] text-emerald-400 font-medium mt-0.5">
-              Circuit Breakers:{' '}
-              {(metrics?.agents?.runs_circuit_broken ?? 0) > 0
-                ? `${metrics?.agents?.runs_circuit_broken} Tripped`
-                : 'Normal'}
-            </div>
-          </div>
-          <div className="p-3 bg-emerald-500/10 text-emerald-400 rounded-lg">
-            <Bot className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
-          <div>
-            <div className="text-xs text-slate-400 font-medium">Audit Trail Verification</div>
-            <div className="text-2xl font-bold text-white mt-1">
-              {auditStatus}
-            </div>
-            <div className="text-[11px] text-emerald-400 font-medium mt-0.5">
-              {auditStatus === '100% Intact'
-                ? 'SHA-256 Hash Chain Linked'
-                : auditStatus === 'Compromised'
-                  ? 'Hash Chain Integrity Broken'
-                  : 'Chain Not Verified'}
-            </div>
-          </div>
-          <div className="p-3 bg-purple-500/10 text-purple-400 rounded-lg">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-        </div>
-      </div>
-
-      {/* Main Grid: Map & Live Station Feed */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Bangladesh Operations Map */}
-        <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col">
-          <div className="flex items-center justify-between mb-3 px-1">
-            <div className="flex items-center space-x-2">
-              <MapPin className="w-4 h-4 text-emerald-400" />
-              <h3 className="text-sm font-bold text-white">Bangladesh Infrastructure Situational Map</h3>
-            </div>
-            <div className="flex items-center space-x-3 text-xs text-slate-400">
-              <span className="flex items-center space-x-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-red-500"></span>
-                <span>Critical</span>
-              </span>
-              <span className="flex items-center space-x-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-orange-500"></span>
-                <span>Incident</span>
-              </span>
-              <span className="flex items-center space-x-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-blue-500"></span>
-                <span>River Gauge</span>
-              </span>
-            </div>
-          </div>
-
-          <div
-            ref={mapContainerRef}
-            className="w-full rounded-xl overflow-hidden border border-slate-800 relative z-0"
-            style={{ height: '480px', minHeight: '480px', width: '100%', display: 'block' }}
-          />
-        </div>
-
-        {/* FFWC Telemetry & High Risk Feed */}
-        <div className="space-y-6">
-          {/* FFWC Gauge Telemetry */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center space-x-2">
-                <Radio className="w-4 h-4 text-blue-400" />
-                <h3 className="text-sm font-bold text-white">FFWC River Telemetry</h3>
+      {/* Map + river gauges */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
+        <Section
+          title="Incident and river gauge map"
+          className="min-w-0"
+          description={
+            incidentsRes.state === 'ok' && stationsRes.state === 'ok'
+              ? `${plural(incidentsOnMap, 'incident')} and ${plural(gaugesOnMap, 'gauge')} with a known location`
+              : undefined
+          }
+          bodyClassName="flex flex-col gap-4"
+        >
+          <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-muted" aria-label="Map legend">
+            <li className="flex items-center gap-2">
+              <span className="map-pin map-pin-bad" aria-hidden="true" />
+              Critical incident
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="map-pin map-pin-warn" aria-hidden="true" />
+              Incident
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="map-pin map-pin-gauge" aria-hidden="true" />
+              River gauge
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="map-pin map-pin-gauge-bad" aria-hidden="true" />
+              Gauge above danger
+            </li>
+          </ul>
+          {incidentsRes.state === 'error' && (
+            <ErrorState
+              title="Incident pins are missing"
+              reason={incidentsRes.reason}
+              action={retryButton}
+            />
+          )}
+          {incidentsRes.state === 'ok' && incidents.length === 0 && (
+            <p className="meta-text">
+              No incidents are recorded yet, so the map shows river gauges only. Log one from{' '}
+              <Link to="/incidents" className="link">
+                Incidents
+              </Link>
+              .
+            </p>
+          )}
+          <div className="relative h-[420px] overflow-hidden rounded-lg border border-line lg:h-[600px]">
+            <div ref={mapContainerRef} className="absolute inset-0 z-0" />
+            {(incidentsRes.state === 'loading' || stationsRes.state === 'loading') && (
+              <div className="pointer-events-none absolute inset-x-0 top-3 z-[500] flex justify-center">
+                <span className="panel-flat px-3 py-1.5 text-sm text-ink-muted">Loading map data…</span>
               </div>
-              <span className="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-medium">
-                10 Gauges
-              </span>
-            </div>
+            )}
+          </div>
+        </Section>
 
-            <div className="space-y-2 max-h-[220px] overflow-y-auto pr-1">
-              {stations.map((stn) => {
-                const isOverDanger = stn.level >= stn.danger_level;
+        <Section
+          title="River gauges"
+          className="min-w-0"
+          description={
+            stationsRes.state === 'ok'
+              ? `${plural(stations.length, 'gauge')} · ${aboveDangerCount} above danger`
+              : 'FFWC water levels against danger level'
+          }
+          bodyClassName="max-h-[420px] overflow-y-auto p-0 lg:max-h-[600px]"
+        >
+          {stationsRes.state === 'loading' ? (
+            <LoadingState label="Loading gauge readings…" />
+          ) : stationsRes.state === 'error' ? (
+            <div className="p-5">
+              <ErrorState title="Could not load river gauges" reason={stationsRes.reason} action={retryButton} />
+            </div>
+          ) : sortedStations.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                title="No gauge readings yet"
+                description="The FFWC river gauge feed has not stored any readings. They appear here once the gauge ingest has run; check again later."
+                action={retryButton}
+              />
+            </div>
+          ) : (
+            <ul className="divide-y divide-line">
+              {sortedStations.map((stn) => {
+                const status = gaugeStatus(stn);
+                const unit = stn.unit || 'm';
                 return (
-                  <div
-                    key={stn.id}
-                    className={`p-2.5 rounded-lg border text-xs flex items-center justify-between ${
-                      isOverDanger
-                        ? 'bg-red-500/10 border-red-500/30 text-red-200'
-                        : 'bg-slate-950 border-slate-800 text-slate-300'
-                    }`}
-                  >
-                    <div>
-                      <div className="font-semibold text-slate-100">{stn.station_name}</div>
-                      <div className="text-[11px] text-slate-400">{stn.district}</div>
-                    </div>
-                    <div className="text-right">
-                      <div className={`font-mono font-bold ${isOverDanger ? 'text-red-400' : 'text-blue-400'}`}>
-                        {stn.level.toFixed(2)}m
-                      </div>
-                      <div className="text-[10px] text-slate-500">
-                        DL: {stn.danger_level.toFixed(2)}m
+                  <li key={stn.id} className="flex items-start justify-between gap-3 px-6 py-4">
+                    <div className="min-w-0">
+                      <div className="truncate text-base font-semibold text-ink">{stn.station_name}</div>
+                      <div className="text-sm text-ink-muted">{stn.district}</div>
+                      <div className="mt-2">
+                        <StatusPill tone={status.tone} label={status.label} />
                       </div>
                     </div>
-                  </div>
+                    <div className="shrink-0 text-right">
+                      <div className="font-mono text-base font-semibold tabular-nums text-ink">
+                        {stn.level.toFixed(2)} {unit}
+                      </div>
+                      <div className="font-mono text-sm tabular-nums text-ink-muted">
+                        danger {stn.danger_level.toFixed(2)} {unit}
+                      </div>
+                      <div
+                        className={`mt-1 text-sm font-medium tabular-nums ${
+                          status.tone === 'bad' ? 'text-status-bad' : 'text-ink-muted'
+                        }`}
+                      >
+                        {marginText(stn)}
+                      </div>
+                    </div>
+                  </li>
                 );
               })}
-            </div>
-          </div>
-
-          {/* Quick Pillar Deep-Links */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <h3 className="text-sm font-bold text-white mb-3">5 Integrated Subsystems</h3>
-            <div className="grid grid-cols-1 gap-2">
-              <Link
-                to="/secureai"
-                className="flex items-center justify-between p-2 rounded-lg bg-slate-950 hover:bg-slate-800/80 border border-slate-800 text-xs transition-colors"
-              >
-                <div className="flex items-center space-x-2">
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  <span className="font-medium text-slate-200">SecureAI Red-Team Lab</span>
-                </div>
-                <ArrowRight className="w-3.5 h-3.5 text-slate-500" />
-              </Link>
-
-              <Link
-                to="/knowledge"
-                className="flex items-center justify-between p-2 rounded-lg bg-slate-950 hover:bg-slate-800/80 border border-slate-800 text-xs transition-colors"
-              >
-                <div className="flex items-center space-x-2">
-                  <Activity className="w-4 h-4 text-blue-400" />
-                  <span className="font-medium text-slate-200">Knowledge Grid RAG &amp; Citations</span>
-                </div>
-                <ArrowRight className="w-3.5 h-3.5 text-slate-500" />
-              </Link>
-
-              <Link
-                to="/workforce"
-                className="flex items-center justify-between p-2 rounded-lg bg-slate-950 hover:bg-slate-800/80 border border-slate-800 text-xs transition-colors"
-              >
-                <div className="flex items-center space-x-2">
-                  <Bot className="w-4 h-4 text-purple-400" />
-                  <span className="font-medium text-slate-200">WorkforceOS Team Match Engine</span>
-                </div>
-                <ArrowRight className="w-3.5 h-3.5 text-slate-500" />
-              </Link>
-
-              <Link
-                to="/approvals"
-                className="flex items-center justify-between p-2 rounded-lg bg-slate-950 hover:bg-slate-800/80 border border-slate-800 text-xs transition-colors"
-              >
-                <div className="flex items-center space-x-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  <span className="font-medium text-slate-200">Human+AI Approval Queue</span>
-                </div>
-                <ArrowRight className="w-3.5 h-3.5 text-slate-500" />
-              </Link>
-            </div>
-          </div>
-        </div>
+            </ul>
+          )}
+        </Section>
       </div>
-    </div>
+
+      {/* Other workspaces */}
+      <Section title="Other workspaces" bodyClassName="p-0">
+        <ul className="grid grid-cols-1 divide-y divide-line md:grid-cols-2 md:divide-y-0">
+          {WORKSPACES.map((ws, i) => (
+            <li
+              key={ws.to}
+              className={`border-line ${i >= 2 ? 'md:border-t' : ''} ${i % 2 === 1 ? 'md:border-l' : ''}`}
+            >
+              <Link
+                to={ws.to}
+                className="group flex items-center justify-between gap-4 px-6 py-4 transition-colors hover:bg-surface-raised"
+              >
+                <span className="min-w-0">
+                  <span className="block text-base font-semibold text-ink group-hover:text-accent">
+                    {ws.name}
+                  </span>
+                  <span className="block text-sm text-ink-muted">{ws.text}</span>
+                </span>
+                <ArrowRight className="h-4 w-4 shrink-0 text-ink-faint group-hover:text-accent" aria-hidden="true" />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </Section>
+    </PageContainer>
   );
 };
