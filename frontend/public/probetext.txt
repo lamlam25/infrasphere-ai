@@ -1,5 +1,0 @@
-<!doctype html>
-<html lang="en">
-  <head><meta charset="UTF-8" /><title>probe txt</title></head>
-  <body>PROBE_TXT_EXTENSION_HTML</body>
-</html>

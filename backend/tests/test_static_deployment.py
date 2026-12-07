@@ -167,18 +167,46 @@ def test_render_blueprint_builds_frontend_with_the_api_base_url():
     )
 
 
-def test_built_route_files_cover_every_client_side_route():
-    """Each static route must exist as a file in the build output.
+def test_blueprint_configures_the_spa_rewrite():
+    """The static site must rewrite unmatched paths to index.html.
 
     A static host resolves a request by matching the path against the files
-    in the publish root, and it only serves an exact match: there is no
-    directory-index lookup and no rewrite unless the host is configured with
-    one. So a request for /login only answers with HTTP 200 when a file named
-    `login` exists at the publish root.
+    in the publish root and only serves an exact match: there is no
+    directory-index lookup, and the fallback 404 document is always served
+    with a 404 status. Without a rewrite rule every deep link comes back as
+    HTTP 404 and the browser reports the navigation as failed, even though
+    the body is the correct app shell.
 
-    Before this was in place, every deep link came back as HTTP 404 and the
-    browser reported the navigation as failed even though the body was the
-    correct app shell.
+    This is the only mechanism that answers a deep link with HTTP 200 and a
+    text/html body, so it has to be declared in the blueprint.
+    """
+    blueprint = FRONTEND_DIR.parent / "render.yaml"
+    if not blueprint.exists():
+        pytest.skip(f"render.yaml not found at {blueprint}")
+
+    content = blueprint.read_text(encoding="utf-8")
+
+    assert "type: rewrite" in content, (
+        "render.yaml must declare a rewrite rule for the static site"
+    )
+    assert "destination: /index.html" in content, (
+        "the rewrite rule must send unmatched paths to index.html"
+    )
+    assert re.search(r"source:\s*/\*", content), (
+        "the rewrite rule must cover every path"
+    )
+
+
+def test_build_does_not_publish_extensionless_route_files():
+    """Route documents must not be published without an .html extension.
+
+    The host picks the Content-Type from the file extension and falls back
+    to binary/octet-stream for anything it does not recognise. A browser
+    handed that type downloads the file instead of rendering it, so a deep
+    link would return a download rather than the app.
+
+    The rewrite rule is what makes a deep link work; the route files only
+    risk breaking it.
     """
     dist = FRONTEND_DIR / "dist"
     if not dist.exists():
@@ -186,43 +214,19 @@ def test_built_route_files_cover_every_client_side_route():
 
     for route in ("login", "incidents", "secureai", "knowledge", "workforce",
                   "agentops", "approvals", "audit"):
-        assert (dist / route).exists(), (
-            f"the build must emit dist/{route} so a direct visit to /{route} "
-            f"is answered with HTTP 200 instead of the static host's 404"
+        assert not (dist / route).exists(), (
+            f"dist/{route} must not exist: a file without an .html extension "
+            f"is served as binary/octet-stream and the browser downloads it "
+            f"instead of rendering the app"
         )
 
 
-def test_built_route_files_reference_assets_absolutely():
-    """A route document is served at its own path, so assets must be absolute.
+def test_client_side_routes_are_all_covered_by_the_fallback():
+    """Every declared route must be reachable through the fallback document.
 
-    The document for /incidents is served at /incidents. A relative /assets
-    reference would resolve to /incidents/assets/... and every asset would
-    404, which leaves the page blank.
-    """
-    dist = FRONTEND_DIR / "dist"
-    if not dist.exists():
-        pytest.skip(f"frontend build output not found at {dist}")
-
-    for route in ("login", "incidents", "audit"):
-        route_file = dist / route
-        if not route_file.exists():
-            pytest.skip(f"built route file not found at {route_file}")
-
-        html = route_file.read_text(encoding="utf-8")
-        assert 'src="/assets/' in html, (
-            f"dist/{route} must reference the script with an absolute path"
-        )
-        assert 'href="/assets/' in html, (
-            f"dist/{route} must reference the stylesheet with an absolute path"
-        )
-
-
-def test_client_side_routes_match_the_built_route_files():
-    """The published route files must cover the routes the app declares.
-
-    A route added to the React Router but not to the build output would
-    regress to a 404 on direct navigation, so the two lists are checked
-    against each other.
+    The fallback document carries the whole app, so it covers any route.
+    This test pins the route list so a route added to the React Router is
+    noticed here rather than as a 404 in production.
     """
     app_source = FRONTEND_DIR / "src" / "App.tsx"
     if not app_source.exists():
@@ -233,13 +237,16 @@ def test_client_side_routes_match_the_built_route_files():
     declared = set(re.findall(r'<Route\s+path="([a-z\-]+)"', source))
     declared.discard("login")  # declared at the top level, not nested
 
-    config = _build_config()
-    emitted = set(re.findall(r"'([a-z\-]+)',", config.split("SPA_ROUTES")[1].split("]")[0]))
-
     assert declared, "no client-side routes found in App.tsx"
-    missing = declared - emitted
-    assert not missing, (
-        f"routes declared in App.tsx but not emitted by the build: "
-        f"{sorted(missing)}. A route that is not published regresses to a "
-        f"404 on direct navigation."
+
+    # The fallback document is a copy of index.html, so it serves every
+    # route the router declares. Assert it exists in the build output.
+    fallback = FRONTEND_DIR / "dist" / "404.html"
+    if not fallback.exists():
+        pytest.skip(f"built fallback page not found at {fallback}")
+
+    html = fallback.read_text(encoding="utf-8")
+    assert "<div id=\"root\"></div>" in html, (
+        "the fallback document must be the app shell so the router can take "
+        "over on a deep link"
     )

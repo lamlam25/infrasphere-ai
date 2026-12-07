@@ -5,26 +5,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 /**
- * Static paths the React Router serves. Each one is emitted as a real file in
- * the publish root so a direct visit or a refresh is answered with HTTP 200
- * instead of the static host's 404 page.
- *
- * Keep this list in sync with the `<Route>` entries in src/App.tsx.
- */
-const SPA_ROUTES = [
-  'login',
-  'incidents',
-  'secureai',
-  'knowledge',
-  'workforce',
-  'agentops',
-  'approvals',
-  'audit',
-]
-
-/**
  * Emits the SPA fallback into dist so a hard refresh on a nested route
- * (e.g. /login, /incidents/INC-1041) serves index.html instead of 404.
+ * (e.g. /login, /incidents/INC-0041) serves the app instead of a dead page.
  *
  * The files are written on every build because dist/ is regenerated from
  * scratch and a hand-placed file there would not survive.
@@ -36,7 +18,8 @@ function spaFallback(): Plugin {
     closeBundle() {
       const distDir = resolve(process.cwd(), 'dist')
 
-      // Netlify/Cloudflare Pages style rewrite rule.
+      // Netlify/Cloudflare Pages style rewrite rule. These hosts read this
+      // file and rewrite every path to index.html with a 200 status.
       writeFileSync(resolve(distDir, '_redirects'), '/*    /index.html   200\n')
 
       const indexPath = resolve(distDir, 'index.html')
@@ -57,18 +40,20 @@ function spaFallback(): Plugin {
       // is no directory-index lookup: /assets exists as a directory but is
       // still a 404.
       //
-      // So for a request to /login to answer with HTTP 200, a file named
-      // `login` has to exist at the publish root. Writing the built
-      // index.html under that name makes the host serve the SPA for the
-      // route and report 200, with no rewrite rule and no dashboard change.
-      for (const route of SPA_ROUTES) {
-        writeFileSync(resolve(distDir, route), absoluteHtml)
-      }
-
+      // The host also picks the Content-Type from the file extension, and
+      // falls back to binary/octet-stream for anything it does not know.
+      // A browser handed that type downloads the file instead of rendering
+      // it, so a route cannot be published as an extensionless file.
+      //
+      // The rewrite rule in render.yaml is therefore what turns a deep link
+      // into a 200. The 404 document below is the fallback for hosts that
+      // have no rewrite configured: it still boots the app, so the route
+      // renders, but the response status stays 404.
+      //
       // Render static sites serve 404.html for unmatched paths. Mirroring the
       // built index.html there gives the SPA router a chance to handle the
       // route, but the response still carries a 404 status and the document
-      // is loaded from the requested URL (for example /incidents/INC-1041),
+      // is loaded from the requested URL (for example /incidents/INC-0041),
       // where the relative asset paths would resolve to /incidents/assets/...
       // and 404 themselves.
       //
