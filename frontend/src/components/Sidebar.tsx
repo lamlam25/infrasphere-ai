@@ -12,6 +12,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
+import { ProhoriLogo } from './ProhoriLogo';
 
 interface NavItem {
   path: string;
@@ -71,18 +72,10 @@ export const Sidebar: React.FC = () => {
       {/* Brand */}
       <div
         className={`flex h-16 shrink-0 items-center border-b border-line ${
-          collapsed ? 'justify-center px-2' : 'gap-3 px-5'
+          collapsed ? 'justify-center px-2' : 'px-4'
         }`}
       >
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-sm font-bold text-accent-ink">
-          PB
-        </div>
-        {!collapsed && (
-          <div className="min-w-0">
-            <div className="truncate text-base font-bold tracking-tight text-ink">Prohori BD</div>
-            <div className="truncate text-xs font-medium text-ink-faint">Infrastructure operations</div>
-          </div>
-        )}
+        <ProhoriLogo size="sm" collapsed={collapsed} showSubtitle />
       </div>
 
       {/* Navigation */}
