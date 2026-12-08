@@ -75,12 +75,12 @@ export const Sidebar: React.FC = () => {
         }`}
       >
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-sm font-bold text-accent-ink">
-          IS
+          PB
         </div>
         {!collapsed && (
           <div className="min-w-0">
-            <div className="truncate text-base font-bold tracking-tight text-ink">InfraSphere AI</div>
-            <div className="truncate text-xs font-medium text-ink-faint">InfraOps BD</div>
+            <div className="truncate text-base font-bold tracking-tight text-ink">Prohori BD</div>
+            <div className="truncate text-xs font-medium text-ink-faint">Infrastructure operations</div>
           </div>
         )}
       </div>
