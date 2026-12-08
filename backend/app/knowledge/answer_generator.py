@@ -203,6 +203,22 @@ class RAGAnswerGenerator:
     def _llm_answer(
         self, question: str, chunks: List[Dict[str, Any]], language: str
     ) -> Tuple[Optional[str], Optional[str]]:
+        """Try each configured key; move on when one is rate limited or rejected."""
+        from app.config import get_settings
+
+        keys = get_settings().llm_api_keys or [""]
+        answer, reason = None, None
+        for index, key in enumerate(keys):
+            answer, reason, retry = self._llm_answer_with_key(question, chunks, language, key)
+            if answer is not None or not retry:
+                break
+            if index + 1 < len(keys):
+                logger.warning("LLM key %d failed (%s); trying the fallback key.", index + 1, reason)
+        return answer, reason
+
+    def _llm_answer_with_key(
+        self, question: str, chunks: List[Dict[str, Any]], language: str, api_key: str
+    ) -> Tuple[Optional[str], Optional[str], bool]:
         """Generate an answer with the live LLM.
 
         Returns a ``(answer, failure_reason)`` pair. The answer is None when
@@ -213,7 +229,6 @@ class RAGAnswerGenerator:
         context = self._build_context(chunks)
         from app.config import get_settings
         settings = get_settings()
-        api_key = settings.llm_api_key
 
         if settings.llm_provider in (
             "gemini",
@@ -273,7 +288,7 @@ class RAGAnswerGenerator:
                                 choices[0].get("message", {}).get("content") or ""
                             ).strip()
                             if text:
-                                return text, None
+                                return text, None, False
                         logger.warning(
                             "%s returned no usable content for the request.",
                             provider,
@@ -281,21 +296,21 @@ class RAGAnswerGenerator:
                         return None, (
                             f"The {provider} API returned a response with no "
                             "usable content."
-                        )
+                        ), False
                     candidates = data.get("candidates", [])
                     if candidates:
                         parts = candidates[0].get("content", {}).get("parts", [])
                         if parts:
                             text = parts[0].get("text", "").strip()
                             if text:
-                                return text, None
+                                return text, None, False
                     logger.warning(
                         "Gemini returned no usable content for the request."
                     )
                     return None, (
                         "The Gemini API returned a response with no usable "
                         "content."
-                    )
+                    ), False
                 provider_label = provider.upper()
                 if res.status_code == 429:
                     reason = (
@@ -308,7 +323,7 @@ class RAGAnswerGenerator:
                     logger.warning(
                         "%s quota exhausted: %s", provider_label, res.text[:300]
                     )
-                    return None, reason
+                    return None, reason, True
                 if res.status_code in (401, 403):
                     reason = (
                         f"The {provider_label} API rejected the configured API key "
@@ -320,7 +335,7 @@ class RAGAnswerGenerator:
                         provider_label,
                         res.text[:300],
                     )
-                    return None, reason
+                    return None, reason, True
 
                 reason = (
                     f"The {provider_label} API request failed with HTTP "
@@ -332,7 +347,7 @@ class RAGAnswerGenerator:
                     res.status_code,
                     res.text[:300],
                 )
-                return None, reason
+                return None, reason, False
             except Exception as e:
                 logger.warning(
                     "Live %s answer generation error: %s — falling back to "
@@ -343,9 +358,9 @@ class RAGAnswerGenerator:
                 return None, (
                     f"The {(settings.llm_provider or '').upper()} API could not "
                     f"be reached: {e}"
-                )
+                ), False
 
-        return None, f"No usable '{settings.llm_provider}' provider is configured."
+        return None, f"No usable '{settings.llm_provider}' provider is configured.", False
 
     # ------------------------------------------------------------------
     # Sources builder

@@ -157,7 +157,7 @@ async def get_data_sources_status(db: AsyncSession = Depends(get_db)):
         "openai",
         "openai_compatible",
         "groq",
-    ) and bool(settings.llm_api_key)
+    ) and bool(settings.llm_api_keys)
     llm_status = "healthy" if llm_configured else "degraded"
     llm_details = (
         f"Active provider: {provider.upper()} with a configured API key"

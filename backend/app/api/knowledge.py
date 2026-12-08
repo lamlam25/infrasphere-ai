@@ -41,7 +41,7 @@ def _build_answer_generator() -> RAGAnswerGenerator:
     """
     settings = get_settings()
     provider = (settings.llm_provider or "").strip().lower()
-    if provider in ("gemini", "openai", "openai_compatible", "groq") and settings.llm_api_key:
+    if provider in ("gemini", "openai", "openai_compatible", "groq") and settings.llm_api_keys:
         return RAGAnswerGenerator(llm_provider=provider)
     return RAGAnswerGenerator(llm_provider="mock")
 

@@ -49,6 +49,10 @@ def resolve_openai_compatible_base_url(
     return (base_url or "").rstrip("/") or "https://api.openai.com/v1"
 
 
+class _KeyUnusableError(ServiceUnavailableError):
+    """The key is rate limited (429) or rejected (401/403); another key may work."""
+
+
 class LLMClient:
     def __init__(self):
         self.settings = get_settings()
@@ -60,7 +64,27 @@ class LLMClient:
         temperature: float = 0.2,
         max_tokens: int = 1024,
     ) -> str:
-        api_key = self.settings.llm_api_key
+        """Call the provider, moving to the fallback key if the main one is unusable."""
+        keys = self.settings.llm_api_keys or [""]
+        for index, key in enumerate(keys):
+            try:
+                return await self._generate_with_key(
+                    key, prompt, system_instruction, temperature, max_tokens
+                )
+            except _KeyUnusableError as exc:
+                if index + 1 == len(keys):
+                    raise
+                logger.warning("LLM key %d unusable (%s); trying the fallback key.", index + 1, exc)
+        raise ServiceUnavailableError("No LLM key could be used.")
+
+    async def _generate_with_key(
+        self,
+        api_key: str,
+        prompt: str,
+        system_instruction: Optional[str],
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
         provider = self.settings.llm_provider
 
         # A provider without a key can never succeed. This check is provider
@@ -169,7 +193,12 @@ class LLMClient:
                             f"{provider} API returned status {res.status_code}: "
                             f"{res.text[:200]}"
                         )
-                        raise ServiceUnavailableError(
+                        error = (
+                            _KeyUnusableError
+                            if res.status_code in (401, 403, 429)
+                            else ServiceUnavailableError
+                        )
+                        raise error(
                             f"{provider} request failed with HTTP "
                             f"{res.status_code}. Check LLM_API_KEY, LLM_MODEL "
                             "and the provider quota."

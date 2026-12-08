@@ -139,7 +139,7 @@ async def test_missing_api_key_raises_a_clear_error():
     """An empty key must not reach the network."""
     client = _client("groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b")
     client.settings = client.settings.model_copy(
-        update={"llm_api_key": "", "llm_provider": "groq"}
+        update={"llm_api_key": "", "llm_api_key_fallback": "", "llm_provider": "groq"}
     )
 
     with patch.object(httpx.AsyncClient, "post", AsyncMock()) as mocked:

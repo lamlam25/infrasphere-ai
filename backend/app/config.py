@@ -67,8 +67,16 @@ class Settings(BaseSettings):
         "mock", "openai", "openai_compatible", "gemini", "groq"
     ] = "mock"
     llm_api_key: str = ""
+    # Used when the main key is rate limited (429) or rejected (401/403).
+    llm_api_key_fallback: str = ""
     llm_base_url: str = ""
     llm_model: str = ""
+
+    @property
+    def llm_api_keys(self) -> list[str]:
+        """The configured keys in the order they are tried."""
+        keys = [self.llm_api_key, self.llm_api_key_fallback]
+        return [k.strip() for i, k in enumerate(keys) if k and k.strip() and k not in keys[:i]]
 
     # Embeddings
     embedding_provider: Literal["mock", "sentence_transformers"] = "mock"
