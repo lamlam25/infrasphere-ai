@@ -46,7 +46,7 @@ RAINFALL_SOURCE = "open-meteo-forecast"
 GDACS_SOURCE_PREFIX = "gdacs:"
 
 TIMEOUT = httpx.Timeout(20.0)
-GDACS_TIMEOUT = httpx.Timeout(60.0)  # GDACS often takes 20-40 s to answer
+GDACS_TIMEOUT = httpx.Timeout(120.0)  # GDACS often takes 20-90 s to answer
 NEIGHBOURHOOD = (-0.05, 0.0, 0.05)  # degrees, about 5 km
 
 # Result of the most recent refresh per feed, shown on the status endpoint.
@@ -249,15 +249,16 @@ def _nearest_district(lat: float | None, lon: float | None, gauges: list[Station
 
 async def refresh_gdacs(db: AsyncSession, client: httpx.AsyncClient) -> int:
     today = datetime.now(timezone.utc).date()
-    res = await client.get(
-        GDACS_URL,
-        params={
-            "country": "Bangladesh",
-            "fromdate": (today - timedelta(days=365)).isoformat(),
-            "todate": today.isoformat(),
-        },
-        timeout=GDACS_TIMEOUT,
-    )
+    params = {
+        "country": "Bangladesh",
+        "fromdate": (today - timedelta(days=365)).isoformat(),
+        "todate": today.isoformat(),
+    }
+    try:
+        res = await client.get(GDACS_URL, params=params, timeout=GDACS_TIMEOUT)
+    except httpx.TimeoutException:
+        # One slow answer should not cost a whole refresh cycle.
+        res = await client.get(GDACS_URL, params=params, timeout=GDACS_TIMEOUT)
     if res.status_code == 204 or not res.content:
         return 0  # GDACS answers with no body when there are no events
     res.raise_for_status()
