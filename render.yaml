@@ -120,3 +120,32 @@ services:
       - path: /*
         name: Referrer-Policy
         value: strict-origin-when-cross-origin
+
+  # The public site, at https://prohoribd.onrender.com. Render cannot change
+  # an existing service's onrender.com address, so this is a second static
+  # site built from the same code; infrasphere-frontend keeps its old address.
+  - type: web
+    name: prohoribd
+    runtime: static
+    rootDir: frontend
+    branch: main
+    buildCommand: >-
+      npm install --legacy-peer-deps &&
+      export VITE_API_BASE_URL=https://infrasphere-backend.onrender.com &&
+      npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: commit
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Frame-Options
+        value: SAMEORIGIN
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin

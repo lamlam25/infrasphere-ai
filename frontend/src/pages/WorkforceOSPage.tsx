@@ -534,7 +534,8 @@ export const WorkforceOSPage: React.FC = () => {
               />
               <input
                 type="search"
-                className="field pl-9"
+                className="field"
+                style={{ paddingLeft: '2.25rem' }}
                 placeholder="Search teams, districts, skills"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
