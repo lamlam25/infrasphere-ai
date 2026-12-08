@@ -16,6 +16,7 @@ import {
   AlertStrip,
 } from '../components/ui';
 import { humanize, errorMessage } from '../lib/format';
+import { LiveFeedsSection } from '../components/LiveFeedsSection';
 
 /* ---------------------------------------------------------------------------
  * Types for the endpoints this page reads.
@@ -382,8 +383,9 @@ export const OverviewPage: React.FC = () => {
                 this deployment are synthetic demo data.
               </p>
               <p>
-                River gauge readings come from the FFWC (Flood Forecasting and Warning Centre)
-                feed. Only the latest reading per gauge is shown, compared with that gauge's
+                River gauge readings are synthetic, modelled on the FFWC (Flood Forecasting and
+                Warning Centre) feed. Real river discharge and rainfall from Open-Meteo are listed
+                under "Live river and rain data". Only the latest reading per gauge is shown, compared with that gauge's
                 danger level. "Near danger" means within 0.5 m below it.
               </p>
               <p>
@@ -607,6 +609,9 @@ export const OverviewPage: React.FC = () => {
           )}
         </Section>
       </div>
+
+      {/* Real readings from public feeds */}
+      <LiveFeedsSection />
 
       {/* Other workspaces */}
       <Section title="Other workspaces" bodyClassName="p-0">

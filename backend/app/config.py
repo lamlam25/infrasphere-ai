@@ -84,6 +84,10 @@ class Settings(BaseSettings):
     ffwc_api_base_url: str = ""
     ffwc_api_key: str = ""
     osm_enabled: bool = False
+    # Real data from Open-Meteo (river discharge, rainfall) and GDACS alerts.
+    # Off by default so tests and offline runs never call the network.
+    live_feeds_enabled: bool = False
+    live_feeds_interval_minutes: int = 180
 
     # Agent limits
     max_agent_steps: int = 8

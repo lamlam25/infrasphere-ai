@@ -48,6 +48,31 @@ export interface StationObservation {
   is_synthetic: boolean;
 }
 
+/** One real reading from a live public feed (Open-Meteo). */
+export interface LiveReading {
+  station_id: string;
+  name: string;
+  district: string;
+  kind: 'river_discharge' | 'rainfall';
+  value: number;
+  unit: string;
+  recorded_at: string | null;
+  source: string;
+}
+
+export interface LiveFeedRefresh {
+  ok: boolean;
+  stored: number;
+  at: string;
+  error: string | null;
+}
+
+export interface LiveFeeds {
+  enabled: boolean;
+  refresh: Record<string, LiveFeedRefresh>;
+  readings: LiveReading[];
+}
+
 export interface Document {
   id: string;
   title: string;

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_role
 from app.models.event import StationObservation
 from app.models.user import User
 
@@ -32,8 +32,12 @@ async def list_station_observations(
     map and telemetry feed show one live reading per gauge rather than every
     historical row.
     """
-    stmt = select(StationObservation).order_by(
-        StationObservation.recorded_at.desc()
+    # Gauges only: live feed rows (discharge, rainfall) have no danger level
+    # and are served by /data-sources/live.
+    stmt = (
+        select(StationObservation)
+        .where(StationObservation.danger_level.is_not(None))
+        .order_by(StationObservation.recorded_at.desc())
     )
     if district:
         stmt = stmt.where(StationObservation.district == district)
@@ -68,6 +72,60 @@ async def list_station_observations(
         }
         for o in observations
     ]
+
+
+@router.get("/live")
+async def list_live_readings(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Latest real reading per live series (river discharge, rainfall) and
+    the outcome of the last refresh of each feed."""
+    from app.services.live_feeds import DISCHARGE_SOURCE, LAST_REFRESH, RAINFALL_SOURCE
+
+    rows = (
+        await db.execute(
+            select(StationObservation)
+            .where(StationObservation.source.in_([DISCHARGE_SOURCE, RAINFALL_SOURCE]))
+            .order_by(StationObservation.recorded_at.desc())
+            .limit(1000)
+        )
+    ).scalars().all()
+    latest: dict[str, StationObservation] = {}
+    for row in rows:
+        latest.setdefault(row.station_id, row)
+
+    def _kind(o: StationObservation) -> str:
+        return "river_discharge" if o.source == DISCHARGE_SOURCE else "rainfall"
+
+    return {
+        "enabled": settings.live_feeds_enabled,
+        "refresh": LAST_REFRESH,
+        "readings": [
+            {
+                "station_id": o.station_id,
+                "name": o.station_name,
+                "district": o.district,
+                "kind": _kind(o),
+                "value": o.level,
+                "unit": o.unit,
+                "recorded_at": o.recorded_at.isoformat() if o.recorded_at else None,
+                "source": o.source,
+            }
+            for o in sorted(latest.values(), key=lambda r: (_kind(r), r.district))
+        ],
+    }
+
+
+@router.post("/refresh")
+async def refresh_live_feeds(
+    current_user: User = Depends(require_role("manager", "admin")),
+):
+    """Fetch every live feed now instead of waiting for the next cycle."""
+    from app.core.database import AsyncSessionLocal
+    from app.services.live_feeds import refresh_all
+
+    return {"refresh": await refresh_all(AsyncSessionLocal)}
 
 
 @router.get("/sources/status")
@@ -149,6 +207,23 @@ async def get_data_sources_status(db: AsyncSession = Depends(get_db)):
                 "is_synthetic": not settings.ffwc_enabled,
             },
             {
+                "name": "Open-Meteo river discharge and rainfall",
+                "type": "external_api",
+                "status": _feed_status("river_discharge", "rainfall"),
+                "details": (
+                    "Modelled daily river discharge (GloFAS) at each river gauge and a "
+                    "72-hour rainfall forecast per district. Free, no API key."
+                ),
+                "is_synthetic": False,
+            },
+            {
+                "name": "GDACS disaster alerts",
+                "type": "external_api",
+                "status": _feed_status("gdacs"),
+                "details": "Floods, cyclones and earthquakes affecting Bangladesh, imported as incidents.",
+                "is_synthetic": False,
+            },
+            {
                 "name": "OpenStreetMap Infrastructure Layer",
                 "type": "geospatial",
                 "status": "healthy" if settings.osm_enabled else "degraded",
@@ -166,3 +241,15 @@ async def get_data_sources_status(db: AsyncSession = Depends(get_db)):
         "demo_data_enabled": settings.enable_demo_data,
         "synthetic_incidents_active": settings.enable_synthetic_incidents,
     }
+
+
+def _feed_status(*feeds: str) -> str:
+    """healthy when every named feed refreshed, degraded otherwise."""
+    from app.services.live_feeds import LAST_REFRESH
+
+    if not settings.live_feeds_enabled:
+        return "disabled"
+    results = [LAST_REFRESH.get(f) for f in feeds]
+    if any(r is None for r in results):
+        return "pending"
+    return "healthy" if all(r["ok"] for r in results) else "degraded"

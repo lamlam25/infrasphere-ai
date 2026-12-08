@@ -4,6 +4,7 @@ Main FastAPI Application Entrypoint.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import List
@@ -84,8 +85,18 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 logger.error(f"Error seeding demo data: {e}", exc_info=True)
 
+    # 3. Live Bangladesh data feeds, refreshed in the background
+    feeds_task = None
+    if settings.live_feeds_enabled:
+        from app.services.live_feeds import run_periodically
+
+        feeds_task = asyncio.create_task(run_periodically(AsyncSessionLocal))
+        logger.info("Live data feeds enabled.")
+
     logger.info("InfraSphere AI operational and ready for requests.")
     yield
+    if feeds_task is not None:
+        feeds_task.cancel()
     logger.info("InfraSphere AI shutting down.")
 
 

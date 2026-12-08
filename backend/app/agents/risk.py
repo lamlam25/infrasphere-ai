@@ -64,8 +64,18 @@ class RiskAgent(BaseAgent):
         f_map = {"rising": 0.85, "steady": 0.50, "falling": 0.20}
         f_score = f_map.get(forecast_trend, 0.50)
 
-        # P: Precipitation - check if live rainfall is available
+        # P: Precipitation - from the incident, else the live rainfall feed
         live_rainfall = incident.get("live_rainfall")
+        rainfall_obs = None
+        if live_rainfall is None:
+            rainfall_obs = await self._get_live_rainfall(district, db)
+            if rainfall_obs is not None:
+                live_rainfall = rainfall_obs["mm"]
+                self._record_tool_call(
+                    "fetch_live_rainfall",
+                    {"district": district, "source": rainfall_obs["source"]},
+                    f"Forecast rainfall next 72h: {live_rainfall} mm",
+                )
         has_rainfall = live_rainfall is not None
         p_score = min(1.0, float(live_rainfall) / 100.0) if has_rainfall else None
 
@@ -131,8 +141,9 @@ class RiskAgent(BaseAgent):
                 "level_m": water_level_val,
                 "danger_level_m": danger_level,
                 "trend": forecast_trend,
-                "is_synthetic": True,
+                "is_synthetic": station_obs.get("is_synthetic", True),
             },
+            "rainfall_data": rainfall_obs,
             "limitations": limitations,
         }
 
@@ -141,7 +152,12 @@ class RiskAgent(BaseAgent):
             agent_type=self.agent_type,
             success=True,
             result=result,
-            evidence=[f"Station {station_obs.get('station_id', 'STN-001')} recorded water level {water_level_val}m (danger level: {danger_level}m)"],
+            evidence=[f"Station {station_obs.get('station_id', 'STN-001')} recorded water level {water_level_val}m (danger level: {danger_level}m)"]
+            + (
+                [f"Open-Meteo forecasts {rainfall_obs['mm']} mm of rain in {district} over the next 72 h"]
+                if rainfall_obs
+                else []
+            ),
             limitations=limitations,
             execution_time_ms=elapsed_ms,
         )
@@ -151,7 +167,10 @@ class RiskAgent(BaseAgent):
             try:
                 from app.models.event import StationObservation
                 stmt = select(StationObservation).where(
-                    StationObservation.district.ilike(f"%{district}%")
+                        StationObservation.district.ilike(f"%{district}%"),
+                    # Water level needs a gauge reading with a danger level;
+                    # live discharge and rainfall rows have none.
+                    StationObservation.danger_level.is_not(None),
                 ).order_by(StationObservation.recorded_at.desc()).limit(1)
                 res = await db.execute(stmt)
                 obs = res.scalar_one_or_none()
@@ -162,6 +181,7 @@ class RiskAgent(BaseAgent):
                         "level": obs.level,
                         "danger_level": obs.danger_level,
                         "trend": "rising" if obs.level > obs.danger_level else "steady",
+                        "is_synthetic": obs.is_synthetic,
                     }
             except Exception as e:
                 logger.warning(f"Failed to query DB for station obs: {e}")
@@ -175,6 +195,40 @@ class RiskAgent(BaseAgent):
             return {"station_id": "STN-CTG-01", "name": "Karnaphuli River", "level": 4.10, "danger_level": 5.00, "trend": "steady"}
         else:
             return {"station_id": "STN-GEN-01", "name": f"{district} Hydrology Station", "level": 5.50, "danger_level": 5.80, "trend": "steady"}
+
+    async def _get_live_rainfall(self, district: str, db=None) -> Optional[Dict[str, Any]]:
+        """Latest real 72-hour rainfall forecast for the district, if fresh."""
+        if not db:
+            return None
+        try:
+            from datetime import datetime, timedelta, timezone
+
+            from app.models.event import StationObservation
+            from app.services.live_feeds import RAINFALL_SOURCE
+
+            since = datetime.now(timezone.utc) - timedelta(hours=12)
+            stmt = (
+                select(StationObservation)
+                .where(
+                    StationObservation.source == RAINFALL_SOURCE,
+                    StationObservation.district.ilike(f"%{district}%"),
+                    StationObservation.recorded_at >= since,
+                )
+                .order_by(StationObservation.recorded_at.desc())
+                .limit(1)
+            )
+            obs = (await db.execute(stmt)).scalar_one_or_none()
+            if obs is None:
+                return None
+            return {
+                "mm": obs.level,
+                "window": "next 72 h",
+                "source": obs.source,
+                "recorded_at": obs.recorded_at.isoformat() if obs.recorded_at else None,
+            }
+        except Exception as e:
+            logger.warning(f"Failed to query live rainfall: {e}")
+            return None
 
     async def _get_historical_count(self, district: str, db=None) -> int:
         if db:

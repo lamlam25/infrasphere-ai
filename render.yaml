@@ -44,6 +44,10 @@ services:
         value: "true"
       - key: ENABLE_SYNTHETIC_INCIDENTS
         value: "true"
+      # Real Bangladesh data: Open-Meteo river discharge and rainfall, and
+      # GDACS disaster alerts. Public APIs with no key; refreshed every 3 h.
+      - key: LIVE_FEEDS_ENABLED
+        value: "true"
       - key: MAX_AGENT_STEPS
         value: 8
       - key: MAX_AGENT_RETRIES

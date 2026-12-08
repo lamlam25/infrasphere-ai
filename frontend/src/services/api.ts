@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { AgentRun, AgentSpan, CircuitBreaker } from '../types';
+import { AgentRun, AgentSpan, CircuitBreaker, LiveFeeds } from '../types';
 
 /**
  * Resolve the backend origin the API client talks to.
@@ -226,6 +226,14 @@ export const dataSourcesApi = {
   listStations: async () => {
     const res = await api.get('/data-sources/stations');
     return res.data;
+  },
+  listLive: async () => {
+    const res = await api.get('/data-sources/live');
+    return res.data as LiveFeeds;
+  },
+  refreshLive: async () => {
+    const res = await api.post('/data-sources/refresh');
+    return res.data as { refresh: LiveFeeds['refresh'] };
   },
 };
 
