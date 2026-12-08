@@ -3,6 +3,7 @@ import { Navigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
+import { Footer } from './Footer';
 
 export const Layout: React.FC = () => {
   const { isAuthenticated, isLoading } = useAuth();
@@ -24,9 +25,10 @@ export const Layout: React.FC = () => {
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <Header />
-        <main className="flex-1 overflow-y-auto px-5 py-6 lg:px-8 lg:py-8">
+        <main className="flex-1 px-5 py-6 lg:px-8 lg:py-8">
           <Outlet />
         </main>
+        <Footer />
       </div>
     </div>
   );
