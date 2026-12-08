@@ -19,6 +19,7 @@ from app.core.database import get_db
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.security import get_current_user, require_role
 from app.knowledge.answer_generator import RAGAnswerGenerator
+from app.knowledge.bangla import contains_bengali, translate_to_english
 from app.knowledge.chunking import TextChunker
 from app.knowledge.contradiction import ContradictionDetector
 from app.knowledge.graph_builder import KnowledgeGraphBuilder
@@ -233,7 +234,15 @@ async def query_knowledge_grid(
     """
     question = req.resolved_question()
 
-    chunks = await _retrieve_chunks(db, question, req.top_k)
+    # The guidelines are in English, so a Bengali question is translated for
+    # retrieval only, and the answer is written back in Bengali.
+    language = req.language
+    retrieval_query = question
+    if contains_bengali(question):
+        language = "bn"
+        retrieval_query = await translate_to_english(question)
+
+    chunks = await _retrieve_chunks(db, retrieval_query, req.top_k)
 
     # generate() may call the LLM with a blocking HTTP request (up to 30s);
     # run it in a worker thread so the event loop keeps serving others.
@@ -241,7 +250,7 @@ async def query_knowledge_grid(
         answer_generator.generate,
         question=question,
         chunks=chunks,
-        language=req.language,
+        language=language,
     )
 
     sources = answer_res.get("sources", [])
@@ -256,6 +265,8 @@ async def query_knowledge_grid(
         "abstained": answer_res.get("answer_status") == "insufficient_evidence",
         "citations": citations,
         "chunks_used": len(chunks),
+        # The English text used to search, when the question was not English.
+        "translated_query": retrieval_query if retrieval_query != question else None,
         # Lets the UI label mock output instead of presenting it as a model answer.
         "is_mock": str(answer_res.get("generation_mode", "")).startswith("mock"),
         # Explains a provider failure (quota exhausted, bad key, network) so

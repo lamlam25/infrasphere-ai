@@ -62,7 +62,10 @@ class RAGAnswerGenerator:
             return {
                 "query": question,
                 "answer": (
-                    "I could not find sufficient information in the knowledge base to answer this question. "
+                    "এই প্রশ্নের উত্তর দেওয়ার মতো যথেষ্ট তথ্য জ্ঞানভান্ডারে পাওয়া যায়নি। "
+                    "বিশেষজ্ঞের পরামর্শ নিন অথবা প্রাসঙ্গিক নথি আপলোড করুন।"
+                    if language == "bn"
+                    else "I could not find sufficient information in the knowledge base to answer this question. "
                     "Please consult domain experts or upload relevant documents."
                 ),
                 "language": language,
@@ -243,8 +246,14 @@ class RAGAnswerGenerator:
                     f"Cite documents like [DOC-FLD-01 p.1].\n\n"
                     f"EXCERPTS:\n{context}\n\n"
                     f"QUESTION: {question}\n\n"
-                    f"LANGUAGE: {'Bengali' if language == 'bn' else 'English'}\n\n"
-                    f"ANSWER:"
+                    + (
+                        "LANGUAGE: Write the whole answer in Bengali (বাংলা). The "
+                        "excerpts are in English; translate what they say. Keep "
+                        "numbers, units and citations as they are.\n\n"
+                        if language == "bn"
+                        else "LANGUAGE: English\n\n"
+                    )
+                    + "ANSWER:"
                 )
                 import httpx
 
