@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { AlertCircle, ArrowRight, CheckCircle2, KeyRound, Lock, Mail, User, UserPlus } from 'lucide-react';
 import { AboutPopover, StatusPill } from '../components/ui';
+import { ProhoriLogo } from '../components/ProhoriLogo';
 import { errorMessage } from '../lib/format';
 
 /* ---------------------------------------------------------------------------
@@ -114,15 +115,7 @@ export const LoginPage: React.FC = () => {
       <div className="mx-auto grid min-h-screen w-full max-w-[1120px] items-center gap-10 px-4 py-10 sm:px-6 lg:grid-cols-[1fr_minmax(0,460px)] lg:gap-16">
         {/* Left: brand and a short plain description */}
         <div className="flex flex-col gap-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-accent text-base font-bold text-accent-ink">
-              PB
-            </div>
-            <div className="min-w-0">
-              <div className="text-xl font-bold tracking-tight text-ink">Prohori BD</div>
-              <div className="text-sm font-medium text-ink-faint">Infrastructure operations</div>
-            </div>
-          </div>
+          <ProhoriLogo size="lg" showSubtitle />
 
           <div className="max-w-xl">
             <h1 className="text-3xl font-bold tracking-tight text-ink">Flood and infrastructure control room</h1>

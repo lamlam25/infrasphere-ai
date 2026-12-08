@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 228 48" width="228" height="48" fill="none" role="img" aria-label="Prohori BD — Infrastructure operations">
+  <defs>
+    <linearGradient id="pbl-tile-bg" x1="24" y1="1" x2="24" y2="47" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#162442" />
+      <stop offset="100%" stop-color="#0b1222" />
+    </linearGradient>
+    <linearGradient id="pbl-tile-border" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.5" />
+      <stop offset="50%" stop-color="#2dd4bf" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#0d9488" stop-opacity="0.4" />
+    </linearGradient>
+    <linearGradient id="pbl-shield-grad" x1="10" y1="8" x2="38" y2="41" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" />
+      <stop offset="52%" stop-color="#2dd4bf" />
+      <stop offset="100%" stop-color="#0d9488" />
+    </linearGradient>
+    <linearGradient id="pbl-bd-grad" x1="0" y1="0" x2="0" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" />
+      <stop offset="100%" stop-color="#2dd4bf" />
+    </linearGradient>
+    <clipPath id="pbl-inner-shield">
+      <path d="M24 10.6L34.3 14.1C34.7 14.24 35 14.62 35 15.05V22.7C35 29.55 30.4 34.25 24.4 37.15C24.15 37.27 23.85 37.27 23.6 37.15C17.6 34.25 13 29.55 13 22.7V15.05C13 14.62 13.3 14.24 13.7 14.1L24 10.6Z" />
+    </clipPath>
+  </defs>
+
+  <!-- Emblem Mark -->
+  <g>
+    <rect x="1" y="1" width="46" height="46" rx="12" fill="url(#pbl-tile-bg)" stroke="url(#pbl-tile-border)" stroke-width="1.25" />
+    <path
+      d="M24 7.5L36.5 11.8C37.28 12.07 37.8 12.8 37.8 13.63V22.8C37.8 31.15 32.1 36.8 24.8 40.3C24.3 40.54 23.7 40.54 23.2 40.3C15.9 36.8 10.2 31.15 10.2 22.8V13.63C10.2 12.8 10.72 12.07 11.5 11.8L24 7.5Z"
+      fill="url(#pbl-shield-grad)"
+    />
+    <path
+      d="M24 10.6L34.3 14.1C34.7 14.24 35 14.62 35 15.05V22.7C35 29.55 30.4 34.25 24.4 37.15C24.15 37.27 23.85 37.27 23.6 37.15C17.6 34.25 13 29.55 13 22.7V15.05C13 14.62 13.3 14.24 13.7 14.1L24 10.6Z"
+      fill="#0c1526"
+    />
+    <g clip-path="url(#pbl-inner-shield)">
+      <path d="M20.4 14.5A4.8 4.8 0 0 1 27.6 14.5" stroke="#5eead4" stroke-width="1.45" stroke-linecap="round" stroke-opacity="0.85" />
+      <path d="M14.8 23.1Q24 14.2 33.2 23.1" stroke="#2dd4bf" stroke-width="2.1" stroke-linecap="round" />
+      <circle cx="24" cy="18.7" r="3.1" fill="#0c1526" stroke="#5eead4" stroke-width="1.6" />
+      <circle cx="24" cy="18.7" r="1.25" fill="#f1f5f9" />
+      <path d="M14.5 27.1C17.5 25.1 20.8 25.1 24 27.1C27.2 29.1 30.5 29.1 33.5 27.1" stroke="#2dd4bf" stroke-width="2.15" stroke-linecap="round" />
+      <path d="M16.8 31.6C19.2 30.1 21.6 30.1 24 31.6C26.4 33.1 28.8 33.1 31.2 31.6" stroke="#5eead4" stroke-width="1.95" stroke-linecap="round" stroke-opacity="0.78" />
+    </g>
+  </g>
+
+  <!-- Brand Wordmark in SVG -->
+  <g transform="translate(60, 4)">
+    <text
+      x="0"
+      y="18.5"
+      font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+      font-size="20.5"
+      font-weight="700"
+      letter-spacing="-0.5"
+    ><tspan fill="#f1f5f9">Prohori</tspan><tspan dx="5.5" fill="url(#pbl-bd-grad)" font-weight="800" letter-spacing="0.4">BD</tspan></text>
+    <rect x="0" y="23.5" width="22" height="1.6" rx="0.8" fill="#2dd4bf" fill-opacity="0.65" />
+    <text
+      x="0"
+      y="36.5"
+      fill="#7f8da6"
+      font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+      font-size="11.5"
+      font-weight="500"
+      letter-spacing="0.15"
+    >Infrastructure operations</text>
+  </g>
+</svg>
