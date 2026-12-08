@@ -105,6 +105,11 @@ class ResponseAgent(BaseAgent):
                 await db.commit()
             except Exception as e:
                 logger.warning(f"Could not write approval to DB: {e}")
+                # A failed commit leaves the session unusable until it is
+                # rolled back; later writes in this request would also fail.
+                await db.rollback()
+                # Do not hand back an approval ID that was never stored.
+                recommendation_payload["approval_id"] = None
 
         elapsed_ms = int((time.perf_counter() - start_time) * 1000)
         return AgentOutput(

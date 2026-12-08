@@ -70,6 +70,10 @@ async def register(
         user_role = UserRole(payload.role)
     except ValueError:
         user_role = UserRole.analyst
+    # Registration is open, so it must never grant admin: an admin account
+    # is created by the seed or promoted by an existing admin.
+    if user_role == UserRole.admin:
+        user_role = UserRole.analyst
 
     new_user = User(
         email=email_clean,
@@ -106,7 +110,9 @@ async def login(
     payload: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(User).where(User.email == payload.email))
+    # Emails are stored lowercased at registration, so match them the same way.
+    email_clean = str(payload.email).lower().strip()
+    result = await db.execute(select(User).where(User.email == email_clean))
     user = result.scalar_one_or_none()
 
     if not user or not verify_password(payload.password, user.password_hash):

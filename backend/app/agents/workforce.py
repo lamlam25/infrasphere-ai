@@ -95,6 +95,9 @@ class WorkforceAgent(BaseAgent):
                 await db.commit()
             except Exception as e:
                 logger.warning(f"Could not persist tasks to DB: {e}")
+                # A failed commit leaves the session unusable until it is
+                # rolled back; later writes in this request would also fail.
+                await db.rollback()
 
         result = {
             "incident_id": agent_input.incident_id,
@@ -117,8 +120,13 @@ class WorkforceAgent(BaseAgent):
     async def _get_teams(self, db=None) -> List[Dict[str, Any]]:
         if db:
             try:
+                from sqlalchemy.orm import selectinload
+
                 from app.models.team import Team
-                stmt = select(Team)
+                # Skills must be loaded with the query: a lazy load is not
+                # possible in an async session, and the error made the agent
+                # fall back to the hardcoded teams every time.
+                stmt = select(Team).options(selectinload(Team.skills))
                 res = await db.execute(stmt)
                 teams = res.scalars().all()
                 if teams:

@@ -5,12 +5,13 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.exceptions import NotFoundError
-from app.core.security import get_current_user
+from app.core.ids import next_prefixed_id
+from app.core.security import get_current_user, require_role
 from app.models.asset import Asset, AssetType
 from app.models.user import User
 
@@ -52,9 +53,7 @@ class AssetResponse(BaseModel):
 
 
 async def _next_asset_id(db: AsyncSession) -> str:
-    result = await db.execute(select(func.count()).select_from(Asset))
-    count = result.scalar_one() or 0
-    return f"ASSET-{(count + 1):04d}"
+    return await next_prefixed_id(db, Asset.id, "ASSET")
 
 
 @router.get("", response_model=list[AssetResponse])
@@ -136,7 +135,7 @@ async def update_asset(
 async def delete_asset(
     asset_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("manager", "admin")),
 ):
     result = await db.execute(select(Asset).where(Asset.id == asset_id))
     asset = result.scalar_one_or_none()

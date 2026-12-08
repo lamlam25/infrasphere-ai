@@ -6,6 +6,7 @@ RECEIVED -> SECURITY_CHECK -> TRIAGE -> INVESTIGATION (KNOWLEDGE + RISK)
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -52,8 +53,26 @@ class Supervisor:
         self.risk_agent = RiskAgent()
         self.workforce_agent = WorkforceAgent()
         self.response_agent = ResponseAgent()
+        # The agents keep per-run counters, so two workflows must not use
+        # them at the same time. Runs are short and deterministic.
+        self._run_lock = asyncio.Lock()
+
+    def _agents(self):
+        return (
+            self.triage_agent,
+            self.knowledge_agent,
+            self.risk_agent,
+            self.workforce_agent,
+            self.response_agent,
+        )
 
     async def run_workflow(self, incident_id: str, incident_dict: Dict[str, Any], db=None) -> WorkflowState:
+        async with self._run_lock:
+            for agent in self._agents():
+                agent.reset()
+            return await self._run_workflow(incident_id, incident_dict, db)
+
+    async def _run_workflow(self, incident_id: str, incident_dict: Dict[str, Any], db=None) -> WorkflowState:
         workflow_id = f"WF-{uuid.uuid4().hex[:6].upper()}"
         state = WorkflowState(
             workflow_id=workflow_id,
@@ -224,6 +243,9 @@ class Supervisor:
             await db.commit()
         except Exception as e:
             logger.warning(f"Failed to record agent run: {e}")
+            # A failed commit leaves the session unusable until it is
+            # rolled back; later writes in this request would also fail.
+            await db.rollback()
 
     async def _record_security_event(self, db, incident_id: str, sec_result, text: str):
         try:
@@ -243,6 +265,9 @@ class Supervisor:
             await db.commit()
         except Exception as e:
             logger.warning(f"Failed to record security event: {e}")
+            # A failed commit leaves the session unusable until it is
+            # rolled back; later writes in this request would also fail.
+            await db.rollback()
 
     async def _record_risk_assessment(self, db, incident_id: str, risk_dict: Dict[str, Any]):
         try:
@@ -261,6 +286,9 @@ class Supervisor:
             await db.commit()
         except Exception as e:
             logger.warning(f"Failed to record risk assessment: {e}")
+            # A failed commit leaves the session unusable until it is
+            # rolled back; later writes in this request would also fail.
+            await db.rollback()
 
     async def _update_incident_status(self, db, incident_id: str, status_val: str):
         try:
@@ -273,3 +301,6 @@ class Supervisor:
             await db.commit()
         except Exception as e:
             logger.warning(f"Failed to update incident status: {e}")
+            # A failed commit leaves the session unusable until it is
+            # rolled back; later writes in this request would also fail.
+            await db.rollback()

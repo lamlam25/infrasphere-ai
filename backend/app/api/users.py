@@ -105,7 +105,14 @@ async def update_user(
     if not user:
         raise NotFoundError(f"User {user_id} not found")
 
-    for field, value in payload.model_dump(exclude_none=True).items():
+    changes = payload.model_dump(exclude_none=True)
+    # Only an admin may change access: otherwise anyone could promote
+    # themselves to admin or reactivate a disabled account.
+    privileged = {"role", "is_active", "organization_id"} & changes.keys()
+    if privileged and current_user.role.value != "admin":
+        raise ForbiddenError(f"Only an admin can change: {', '.join(sorted(privileged))}")
+
+    for field, value in changes.items():
         setattr(user, field, value)
     await db.flush()
     await db.refresh(user)

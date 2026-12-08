@@ -33,6 +33,17 @@ class BaseAgent:
         self._tool_calls: list[dict] = []
         self._start_time: datetime | None = None
 
+    def reset(self) -> None:
+        """Forget the previous run's steps and tool calls.
+
+        Agents are long-lived (the Triage classifier is trained once), so
+        without this the step limit and the repeated-call breaker counted
+        calls from earlier requests and analysis failed after a few runs.
+        """
+        self._step_count = 0
+        self._tool_calls = []
+        self._start_time = None
+
     def execute(self, input: AgentInput, db=None) -> AgentOutput:
         """Main execution method. Override in subclasses."""
         raise NotImplementedError

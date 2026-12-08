@@ -7,14 +7,17 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import delete as sa_delete, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.exceptions import NotFoundError
-from app.core.security import get_current_user
-from app.models.event import AgentRun, AgentRunStatus
+from app.core.ids import next_prefixed_id
+from app.core.security import get_current_user, require_role
+from app.models.approval import Approval
+from app.models.event import AgentRun, AgentRunStatus, RiskAssessment
 from app.models.incident import Incident, IncidentCategory, IncidentSeverity, IncidentStatus
+from app.models.task import Task
 from app.models.user import User
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
@@ -72,19 +75,7 @@ class IncidentResponse(BaseModel):
 # ---- ID counter (simple in-memory sequential for demo; persistent via DB query) ----
 
 async def _next_incident_id(db: AsyncSession) -> str:
-    """Return one past the highest numeric incident ID.
-
-    Counting rows is not safe: the seed data uses non-contiguous IDs
-    (INC-0001..INC-0041 plus INC-10xx), so ``count + 1`` reproduced an ID
-    that already existed and the insert failed on the primary key.
-    """
-    result = await db.execute(select(Incident.id))
-    highest = 0
-    for (incident_id,) in result.all():
-        prefix, _, number = (incident_id or "").partition("-")
-        if prefix == "INC" and number.isdigit():
-            highest = max(highest, int(number))
-    return f"INC-{(highest + 1):04d}"
+    return await next_prefixed_id(db, Incident.id, "INC")
 
 
 # ---- Routes ----
@@ -179,13 +170,26 @@ async def update_incident(
 async def delete_incident(
     incident_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("manager", "admin")),
 ):
-    result = await db.execute(select(Incident).where(Incident.id == incident_id))
-    incident = result.scalar_one_or_none()
-    if not incident:
+    result = await db.execute(select(Incident.id).where(Incident.id == incident_id))
+    if result.scalar_one_or_none() is None:
         raise NotFoundError(f"Incident {incident_id} not found")
-    await db.delete(incident)
+
+    # Approvals, tasks and risk assessments require an incident, so they are
+    # removed with it. Agent runs keep their history with the link cleared.
+    # Core statements are used because the ORM would lazy-load the child
+    # collections to unlink them, which an async session cannot do.
+    await db.execute(sa_delete(Approval).where(Approval.incident_id == incident_id))
+    await db.execute(
+        sa_update(Task).where(Task.incident_id == incident_id).values(parent_task_id=None)
+    )
+    await db.execute(sa_delete(Task).where(Task.incident_id == incident_id))
+    await db.execute(sa_delete(RiskAssessment).where(RiskAssessment.incident_id == incident_id))
+    await db.execute(
+        sa_update(AgentRun).where(AgentRun.incident_id == incident_id).values(incident_id=None)
+    )
+    await db.execute(sa_delete(Incident).where(Incident.id == incident_id))
 
 
 @router.post("/{incident_id}/analyze")
@@ -218,6 +222,9 @@ async def analyze_incident(
         "completed_steps": workflow_state.completed_steps,
         "agent_results": workflow_state.agent_results,
         "approval_id": workflow_state.approval_id,
+        # Why the workflow stopped, when it did not complete. Without it the
+        # UI received status "failed" or "blocked" and nothing to show.
+        "error": getattr(workflow_state, "error", None),
     }
 
 

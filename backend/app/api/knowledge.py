@@ -4,6 +4,7 @@ Knowledge Graph, and Contradiction Detection.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import uuid
@@ -234,7 +235,10 @@ async def query_knowledge_grid(
 
     chunks = await _retrieve_chunks(db, question, req.top_k)
 
-    answer_res = answer_generator.generate(
+    # generate() may call the LLM with a blocking HTTP request (up to 30s);
+    # run it in a worker thread so the event loop keeps serving others.
+    answer_res = await asyncio.to_thread(
+        answer_generator.generate,
         question=question,
         chunks=chunks,
         language=req.language,
