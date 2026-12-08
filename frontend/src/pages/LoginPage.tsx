@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { AlertCircle, ArrowRight, CheckCircle2, KeyRound, Lock, Mail, User, UserPlus } from 'lucide-react';
 import { AboutPopover, StatusPill } from '../components/ui';
 import { ProhoriLogo } from '../components/ProhoriLogo';
+import { Footer } from '../components/Footer';
 import { errorMessage } from '../lib/format';
 
 /* ---------------------------------------------------------------------------
@@ -111,8 +112,8 @@ export const LoginPage: React.FC = () => {
     }`;
 
   return (
-    <div className="min-h-screen bg-canvas text-ink">
-      <div className="mx-auto grid min-h-screen w-full max-w-[1120px] items-center gap-10 px-4 py-10 sm:px-6 lg:grid-cols-[1fr_minmax(0,460px)] lg:gap-16">
+    <div className="flex min-h-screen flex-col bg-canvas text-ink">
+      <div className="mx-auto grid w-full max-w-[1120px] flex-1 items-center gap-10 px-4 py-10 sm:px-6 lg:grid-cols-[1fr_minmax(0,460px)] lg:gap-16">
         {/* Left: brand and a short plain description */}
         <div className="flex flex-col gap-6">
           <ProhoriLogo size="lg" showSubtitle />
@@ -319,6 +320,7 @@ export const LoginPage: React.FC = () => {
           </div>
         </div>
       </div>
+      <Footer contained />
     </div>
   );
 };
